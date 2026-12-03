@@ -86,6 +86,10 @@ MIN_IMAGE_SIDE = 64        # 图片短边下限（像素），过小视为无效
 _IMAGE_STD_MIN = 2.0       # 灰度标准差下限，低于此视为空白/纯色图
 _ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg",
                         "image/webp", "image/bmp", "image/gif"}
+# 推理参数范围（前端控件已钳制，此处兜底防止直接调 API 传极端值导致异常/卡死）
+N_STEPS_MIN, N_STEPS_MAX = 1, 100
+IMAGE_SCALE_MIN, IMAGE_SCALE_MAX = 0.0, 10.0
+SEED_MIN = -1
 
 
 class GPUBusyError(RuntimeError):
@@ -314,6 +318,14 @@ def tryon(
         raise HTTPException(400, f"category 必须是 {list(_CATEGORY_MAP)}")
     if model_type not in ("hd", "dc"):
         raise HTTPException(400, "model_type 必须是 hd 或 dc")
+    if not (N_STEPS_MIN <= n_steps <= N_STEPS_MAX):
+        raise HTTPException(
+            400, f"n_steps 必须在 {N_STEPS_MIN}-{N_STEPS_MAX} 之间（收到 {n_steps}）")
+    if not (IMAGE_SCALE_MIN <= image_scale <= IMAGE_SCALE_MAX):
+        raise HTTPException(
+            400, f"image_scale 必须在 {IMAGE_SCALE_MIN}-{IMAGE_SCALE_MAX} 之间（收到 {image_scale}）")
+    if seed < SEED_MIN:
+        raise HTTPException(400, f"seed 不能小于 {SEED_MIN}（收到 {seed}）")
 
     # 上传校验 + 空图校验放在推理锁之前：坏请求不应阻塞真实推理的 GPU 锁
     try:

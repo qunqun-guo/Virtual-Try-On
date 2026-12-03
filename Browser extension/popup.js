@@ -327,3 +327,27 @@
     updateGenerateBtn();
   })();
 })();
+
+// 把本页内容高度报告给父窗口（float-panel.js），让浮动面板 iframe 高度贴合内容，
+// 去掉内容下方的无用空白。内容变化（生成结果/状态文字/图片加载）时自动重报。
+// 放在外部 .js（popup.js）而非内联 <script>，因为 Manifest V3 禁止扩展页面的内联脚本。
+(() => {
+  function reportHeight() {
+    // 用 body 的高度度量真实内容高度：
+    // documentElement 是根元素，其 clientHeight 等于 iframe 视口高度，
+    // 当内容比视口矮时 documentElement.scrollHeight 会被钳制为视口高度，
+    // 导致面板无法收缩到贴合内容；body.scrollHeight 始终反映内容真实高度。
+    const body = document.body;
+    const h = body ? Math.max(body.scrollHeight, body.offsetHeight)
+                   : document.documentElement.scrollHeight;
+    try { window.parent.postMessage({ source: "ootd-popup", height: h }, "*"); } catch (e) {}
+  }
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(reportHeight);
+    ro.observe(document.documentElement);
+    ro.observe(document.body);
+  }
+  reportHeight();
+  window.addEventListener("load", reportHeight);
+  setInterval(reportHeight, 1000);   // 兜底：捕获漏检的布局变化
+})();

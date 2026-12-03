@@ -1,6 +1,30 @@
 // background.js —— Service Worker：注册右键菜单，抓取页面图片转 base64 传给 popup
 const MENU_ID = "ootd-tryon-cloth";
 
+// 点击扩展图标 / 右键抓图后：在当前页面注入可拖动浮动面板；
+// 若页面不可注入（chrome://、edge://、扩展页等），fallback 打开独立窗口。
+async function openFloatingPanel(tab) {
+  if (tab && tab.id != null) {
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["float-panel.js"] });
+      return;
+    } catch (e) {
+      console.warn("[ootd] 注入浮动面板失败（可能是受限页面），改用独立窗口:", e);
+    }
+  }
+  openPopupWindow();
+}
+
+function openPopupWindow() {
+  chrome.windows.create({
+    url: chrome.runtime.getURL("popup.html"),
+    type: "popup",
+    width: 420, height: 740,
+  });
+}
+
+chrome.action.onClicked.addListener((tab) => { openFloatingPanel(tab); });
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
     id: MENU_ID,
@@ -21,8 +45,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       pendingClothDataUrl: dataUrl,
       pendingClothName: name,
     });
-    // 打开 popup（让用户看到已填充的服装图，再上传模特图生成）
-    chrome.action.openPopup();
+    // 打开浮动面板（让用户看到已填充的服装图，再上传模特图生成）
+    openFloatingPanel(tab);
   } catch (e) {
     console.error("[ootd] 抓取图片失败:", e);
     // 把错误交给 popup 展示（避免右键后毫无反应）
@@ -31,8 +55,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         pendingClothError: "抓取图片失败（可能是该站点防盗链或需要登录）：" +
           (e && e.message ? e.message : String(e)),
       });
-      await chrome.action.openPopup();
-    } catch (_) { /* openPopup 需用户手势，失败则忽略 */ }
+      await openFloatingPanel(tab);
+    } catch (_) { /* 注入/开窗失败则忽略 */ }
   }
 });
 

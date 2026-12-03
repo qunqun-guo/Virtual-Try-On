@@ -40,10 +40,21 @@ body {
   /* 纯色基底：不换色、无渐变，材质才成立 */
   background: var(--color-base);
   position: relative;
-  overflow-x: hidden;
+  overflow-y: auto;              /* 浮动面板 iframe 固定高度下，内容可纵向滚动 */
+  overflow-x: hidden;            /* 裁切横向溢出，保留圆角外观 */
+  border-radius: var(--radius-card);  /* 24px：与内部卡片圆角统一，四个角圆润协调 */
 }
 
-.app { padding: 20px; position: relative; z-index: 1; }
+.app {
+  padding: 20px; position: relative; z-index: 1;
+  animation: panel-in .3s cubic-bezier(.2,.8,.2,1) both;   /* 柔和入场：与浏览器的衔接不突兀 */
+}
+
+/* 面板入场：轻微上浮 + 淡入 + 极小幅缩放，避免生硬弹出 */
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(8px) scale(.98); }
+  to   { opacity: 1; transform: translateY(0)   scale(1); }
+}
 
 /* ===== 标题：凸起卡片 ===== */
 .header {

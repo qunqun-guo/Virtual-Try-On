@@ -5,11 +5,15 @@
   if (window.__ootd_content_injected) return;
   window.__ootd_content_injected = true;
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    // 仅处理本插件的 show-result 消息；不匹配的消息直接忽略，
+    // 且不 return true（return true 会让通道保持打开等待异步响应，造成端口泄漏）。
+    // showFloatingResult 是同步的，sendResponse 同步调用即可，返回 false 关闭通道。
     if (msg && msg.action === "show-result" && msg.dataUrl) {
       showFloatingResult(msg.dataUrl);
       sendResponse({ ok: true });
+      return false;
     }
-    return true;
+    return false;
   });
 
   function showFloatingResult(dataUrl) {
