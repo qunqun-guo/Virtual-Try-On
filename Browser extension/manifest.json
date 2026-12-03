@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "虚拟试穿 OOTDiffusion",
+  "version": "1.0.0",
+  "description": "选中服装图片，一键调用本地 OOTDiffusion 生成虚拟试穿效果。",
+
+  "permissions": ["storage", "activeTab", "contextMenus", "scripting"],
+  "host_permissions": ["<all_urls>"],
+
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    },
+    "default_title": "虚拟试穿"
+  },
+
+  "background": {
+    "service_worker": "background.js"
+  },
+
+  "options_page": "options.html",
+
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

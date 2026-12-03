@@ -1,0 +1,65 @@
+# ====== Python 字节码 / 缓存 ======
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# ====== 虚拟环境 ======
+venv/
+.venv/
+env/
+ENV/
+
+# ====== 构建产物 ======
+build/
+dist/
+*.whl
+
+# ====== 大体积模型权重与数据集（不纳入版本控制，可重新获取）======
+OOTDiffusion/checkpoints/
+data/viton_hd/
+data/eval/pt_inception-2015-12-05-6726825d.pth
+
+# 模型权重扩展名兜底（防止散落的大权重被误提交）
+*.ckpt
+*.safetensors
+*.pth
+*.onnx
+*.bin
+*.pt
+
+# ====== 一键启动：专用浏览器运行时数据 ======
+One-touch start/.browser-profile/
+
+# ====== 运行日志 ======
+*.log
+
+# ====== IDE / 编辑器 ======
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ====== 系统文件 ======
+.DS_Store
+Thumbs.db
+desktop.ini
+.uuid
+
+# ====== 环境变量 / 密钥（保留示例）======
+.env
+.env.*
+!.env.example
+
+# ====== Trae IDE 临时产物 ======
+.trae-html-share-packages/
+.screenshots/
+
+# ====== 空的测试结果临时目录 ======
+测试结果文件夹/

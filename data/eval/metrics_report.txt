@@ -1,0 +1,8 @@
+===== OOTDiffusion-HD 评测报告 (VITON-HD test 子集) =====
+样本数 N = 50
+FID 方法: InceptionV3 (pytorch_fid weights, local)
+
+FID           = 82.1437   (越低越好)
+SSIM  (均值)  = 0.7876 +/- 0.0718   (越高越好, 0~1)
+LPIPS (均值)  = 0.2444 +/- 0.0830   (越低越好, 0~1)
+CLIP  相似度  = 0.8642 +/- 0.0650   (越高越好, 余弦)

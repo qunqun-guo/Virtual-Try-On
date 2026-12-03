@@ -1,0 +1,332 @@
+/* ===== 新拟物派 Neumorphism · 设计 token =====
+   规则：页面与所有元素同色 #e0e5ec；层次只由双阴影承担；
+   固定光源在左上 → 左上白色高光、右下冷灰暗影；
+   凸起=外阴影对，凹陷=inset 阴影对，按下=凸起翻成凹陷；
+   无边框、无实色填充、无强烈对比；blurple 是唯一饱和色。 */
+:root {
+  --color-base: #e0e5ec;          /* 页面与所有元素共同基底 */
+  --color-shadow-grey: #b8bcc2;   /* 右下暗影（唯一表达凹陷的颜色）*/
+  --color-highlight: #ffffff;     /* 左上高光 */
+  --color-blurple: #6d5dfc;       /* 主行动 / 选中态（唯一饱和色）*/
+  --color-coral: #ff6b6b;         /* 警示 / 错误 */
+  --color-mint: #4ecdc4;          /* 成功 */
+
+  --text: #3d4451;                /* 深灰字（内容层）*/
+  --text-2: #7a8190;              /* 中灰字（界面层）*/
+  --text-3: #a3a9b5;              /* 浅灰字（弱化）*/
+
+  /* 阴影状态机：固定左上光源 */
+  --neu-raised:    8px 8px 16px var(--color-shadow-grey), -8px -8px 16px var(--color-highlight);
+  --neu-raised-sm: 5px 5px 10px var(--color-shadow-grey), -5px -5px 10px var(--color-highlight);
+  --neu-hover:     4px 4px 8px  var(--color-shadow-grey), -4px -4px 8px  var(--color-highlight);
+  --neu-recessed:    inset 8px 8px 16px var(--color-shadow-grey), inset -8px -8px 16px var(--color-highlight);
+  --neu-recessed-sm: inset 5px 5px 10px var(--color-shadow-grey), inset -5px -5px 10px var(--color-highlight);
+  --neu-pressed:   inset 4px 4px 8px  var(--color-shadow-grey), inset -4px -4px 8px  var(--color-highlight);
+  --neu-focus:     inset 6px 6px 12px rgba(109, 93, 252, .40), inset -6px -6px 12px var(--color-highlight);
+
+  --font-sans: 'Inter', 'Nunito', 'Microsoft YaHei', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --radius-card: 24px;
+  --radius-btn: 16px;
+  --radius-input: 16px;
+  --radius-pill: 999px;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  width: 380px;
+  font-family: var(--font-sans);
+  color: var(--text);
+  /* 纯色基底：不换色、无渐变，材质才成立 */
+  background: var(--color-base);
+  position: relative;
+  overflow-x: hidden;
+}
+
+.app { padding: 20px; position: relative; z-index: 1; }
+
+/* ===== 标题：凸起卡片 ===== */
+.header {
+  display: flex; align-items: center; gap: 12px;
+  margin-bottom: 20px; padding: 14px 18px;
+  background: var(--color-base);
+  border-radius: var(--radius-card);
+  box-shadow: var(--neu-raised-sm);
+}
+.header h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); }
+.header .sub {
+  font-size: 11px; color: var(--text-3);
+  letter-spacing: 0.08em; text-transform: uppercase; font-weight: 500;
+  margin-left: auto;
+}
+
+/* ===== 上传区 ===== */
+.upload-row { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+.upload-box {
+  flex: 1; height: 140px;
+  background: var(--color-base);
+  border: none; border-radius: var(--radius-card);
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  overflow: hidden; position: relative;
+  /* 空态：凹陷，邀请放入 */
+  box-shadow: var(--neu-recessed);
+  transition: box-shadow .25s ease-out, transform .25s ease-out;
+}
+.upload-box:hover { box-shadow: var(--neu-recessed-sm); }   /* 靠近：凹陷变浅 */
+.upload-box.has-image {
+  box-shadow: var(--neu-recessed);                          /* 有图仍凹陷：照片嵌进凹槽 */
+}
+.upload-box.has-image .upload-placeholder { display: none; }  /* 有图时隐藏占位提示，避免与图片重叠 */
+.upload-box.has-image:hover {
+  box-shadow: var(--neu-recessed-sm);                       /* 靠近：凹陷变浅 */
+}
+.upload-placeholder { text-align: center; color: var(--text-3); position: relative; z-index: 1; }
+.ph-icon { font-size: 30px; opacity: .85; }
+.ph-text { font-size: 13px; margin-top: 6px; font-weight: 500; color: var(--text-2); }
+.ph-hint { font-size: 10px; color: var(--color-blurple); margin-top: 3px; min-height: 12px; font-weight: 500; }
+.preview {
+  max-width: 80%; max-height: 80%;           /* 整体缩小，四周都留出空白 */
+  object-fit: contain; position: relative; z-index: 1;
+  /* 边缘虚化：中心清晰 → 长区间平缓渐隐，与四周空白更自然地融合 */
+  -webkit-mask-image: radial-gradient(ellipse 72% 68% at 50% 50%, #000 34%, rgba(0,0,0,.82) 54%, rgba(0,0,0,.45) 76%, transparent 100%);
+  mask-image: radial-gradient(ellipse 72% 68% at 50% 50%, #000 34%, rgba(0,0,0,.82) 54%, rgba(0,0,0,.45) 76%, transparent 100%);
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 100%; mask-size: 100% 100%;
+}
+
+/* 图片底部软字幕：有图时显示，柔和自然 */
+.img-caption {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
+  padding: 22px 12px 8px; text-align: center;
+  font-size: 11px; font-weight: 500; letter-spacing: .10em; text-transform: uppercase;
+  color: var(--text-2); pointer-events: none;
+  opacity: 0; transition: opacity .25s ease-out;
+}
+.upload-box.has-image .img-caption { opacity: 1; }
+/* 底部渐变衬底，让字幕叠在照片上也清晰可读 */
+.upload-box.has-image::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 40px; z-index: 2;
+  background: linear-gradient(to top, var(--color-base), rgba(224, 229, 236, 0));
+  pointer-events: none;
+}
+
+/* 箭头：凸起圆钮 */
+.arrow {
+  width: 38px; height: 38px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--color-base); border-radius: var(--radius-pill);
+  font-size: 17px; color: var(--text-2); font-weight: 600;
+  box-shadow: var(--neu-raised-sm);
+}
+
+/* ===== 控件（下拉/滑块）===== */
+.controls { display: flex; gap: 12px; margin-bottom: 18px; }
+.field { flex: 1; display: flex; flex-direction: column; gap: 7px; }
+.field label { font-size: 12px; color: var(--text-2); font-weight: 500; letter-spacing: .02em; }
+
+/* 数值徽章：凸起胶囊，blurple 文字 */
+.field label span {
+  display: inline-block; min-width: 34px; text-align: center;
+  padding: 2px 9px; margin-left: 6px;
+  background: var(--color-base); color: var(--color-blurple);
+  font-weight: 600; font-size: 11px; border-radius: var(--radius-pill);
+  box-shadow: var(--neu-raised-sm);
+  vertical-align: middle;
+}
+
+/* 下拉框：凹陷输入 */
+.field select {
+  width: 100%; padding: 11px 14px;
+  border: none; border-radius: var(--radius-input);
+  background: var(--color-base) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236d5dfc' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>") no-repeat right 14px center;
+  font-family: var(--font-sans); font-size: 13px; color: var(--text); font-weight: 500;
+  appearance: none; -webkit-appearance: none;
+  box-shadow: var(--neu-recessed-sm);
+  transition: box-shadow .2s ease-out;
+  cursor: pointer;
+}
+.field select:focus { outline: none; box-shadow: var(--neu-focus); }   /* 聚焦：保持凹陷，阴影转向 blurple */
+
+/* ===== 自定义新拟物下拉（替代原生 select 弹层，原生弹层无法美化）===== */
+.neu-select { position: relative; width: 100%; }
+.neu-select select { display: none !important; }   /* 隐藏原生 select，仅用于存值 */
+
+.neu-select-trigger {
+  width: 100%; padding: 11px 14px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  border: none; border-radius: var(--radius-input);
+  background: var(--color-base);
+  font-family: var(--font-sans); font-size: 13px; color: var(--text); font-weight: 500;
+  box-shadow: var(--neu-recessed-sm);    /* 触发器：与输入框一致的凹陷 */
+  cursor: pointer; text-align: left;
+  transition: box-shadow .2s ease-out;
+}
+.neu-select.open .neu-select-trigger { box-shadow: var(--neu-focus); }
+.neu-select-label {
+  flex: 1; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.neu-select-arrow {
+  width: 12px; height: 12px; flex-shrink: 0; color: var(--color-blurple);
+  transition: transform .25s ease-out;
+}
+.neu-select.open .neu-select-arrow { transform: rotate(180deg); }
+
+.neu-select-panel {
+  position: absolute; top: calc(100% + 8px); left: 0; right: 0; z-index: 50;
+  background: var(--color-base);
+  border-radius: var(--radius-input);
+  padding: 6px;
+  box-shadow: var(--neu-raised);        /* 弹层：凸起悬浮 */
+}
+.neu-select:not(.open) .neu-select-panel { display: none; }
+.neu-select-option {
+  padding: 10px 14px;
+  border-radius: calc(var(--radius-input) - 6px);
+  font-size: 13px; color: var(--text-2); font-weight: 500;
+  cursor: pointer;
+  transition: box-shadow .2s ease-out, color .2s;
+}
+.neu-select-option + .neu-select-option { margin-top: 4px; }
+.neu-select-option:hover {
+  color: var(--text);
+  box-shadow: var(--neu-hover);          /* hover：凸起 */
+}
+.neu-select-option.selected {
+  color: var(--color-blurple);           /* 选中：blurple 文字 + 凸起高亮 */
+  font-weight: 600;
+  box-shadow: var(--neu-raised-sm);
+}
+
+/* 滑块：轨道凹陷 + 旋钮凸起 */
+.field input[type=range] {
+  -webkit-appearance: none; appearance: none;
+  width: 100%; height: 10px; border-radius: var(--radius-pill);
+  background: var(--color-base);
+  outline: none; cursor: pointer;
+  box-shadow: var(--neu-recessed-sm);   /* 轨道 = 凹陷凹槽 */
+}
+.field input[type=range]:active { cursor: grabbing; }
+.field input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 22px; height: 22px; border-radius: 50%;
+  background: var(--color-base);        /* 旋钮与基底同色 */
+  box-shadow: var(--neu-raised-sm);     /* 旋钮 = 凸起 */
+  cursor: pointer;
+  transition: box-shadow .2s ease-out, transform .2s ease-out;
+}
+.field input[type=range]::-webkit-slider-thumb:hover { box-shadow: var(--neu-hover); }
+.field input[type=range]::-webkit-slider-thumb:active {
+  box-shadow: var(--neu-pressed);       /* 按下翻成凹陷 */
+  transform: scale(0.96);
+}
+.field input[type=range]::-moz-range-thumb {
+  width: 22px; height: 22px; border: none; border-radius: 50%;
+  background: var(--color-base);
+  box-shadow: var(--neu-raised-sm);
+  cursor: pointer;
+}
+.field input[type=range]::-moz-range-track {
+  height: 10px; border-radius: var(--radius-pill);
+  background: var(--color-base);
+  box-shadow: var(--neu-recessed-sm);
+}
+
+/* ===== 生成按钮：凸起主行动，blurple 文字 ===== */
+.generate-btn {
+  position: relative; overflow: hidden;
+  width: 100%; padding: 14px; margin: 10px 0 14px;
+  background: var(--color-base);
+  border: none; border-radius: var(--radius-btn);
+  font-family: var(--font-sans); font-size: 14px; font-weight: 600; letter-spacing: .02em;
+  color: var(--color-blurple);
+  cursor: pointer;
+  box-shadow: var(--neu-raised);
+  transition: box-shadow .25s ease-out, transform .25s ease-out, color .2s;
+}
+.generate-btn:hover:not(:disabled) {
+  box-shadow: var(--neu-hover);         /* 靠近：模糊减半 */
+  transform: translateY(-2px);
+}
+.generate-btn:active:not(:disabled) {
+  box-shadow: var(--neu-pressed);       /* 按下：凸起翻成凹陷，位移归零 */
+  transform: translateY(0);
+}
+.generate-btn:disabled {
+  color: var(--text-3);
+  box-shadow: var(--neu-recessed-sm);   /* 禁用：凹陷无力 */
+  cursor: not-allowed;
+}
+.generate-btn.loading { color: var(--color-blurple); pointer-events: none; }
+.generate-btn.loading::after {
+  /* 柔和流光提示，不破坏材质 */
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  background: linear-gradient(90deg, transparent, rgba(109, 93, 252, .20), transparent);
+  background-size: 200% 100%;
+  animation: neu-shimmer 1.6s linear infinite;
+  pointer-events: none;
+}
+@keyframes neu-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+/* ===== 状态提示 ===== */
+.status {
+  font-size: 12px; min-height: 18px; margin-bottom: 10px;
+  text-align: center; color: var(--text-2); font-weight: 500;
+  transition: min-height .2s ease-out, margin .2s ease-out;
+}
+.status:empty { min-height: 0; margin-bottom: 0; }   /* 无内容时收起，衔接更紧凑 */
+.status.error { color: var(--color-coral); }
+.status.success { color: var(--color-mint); }
+
+/* ===== 结果图：凸起卡片，图嵌在柔软衬底里 ===== */
+.result-wrap { margin-top: 8px; }
+#resultImg {
+  width: 100%; border-radius: var(--radius-card);
+  background: var(--color-base); display: block;
+  padding: 8px;                          /* 同色衬底，材质连续 */
+  box-shadow: var(--neu-raised);
+}
+.result-actions {
+  display: flex; gap: 16px; justify-content: center; margin-top: 12px;
+}
+.btn-link {
+  background: var(--color-base); border: none; cursor: pointer;
+  font-family: var(--font-sans); font-size: 13px; font-weight: 600; color: var(--color-blurple);
+  text-decoration: none; padding: 8px 16px; border-radius: var(--radius-pill);
+  box-shadow: var(--neu-raised-sm);
+  transition: box-shadow .2s ease-out, transform .2s ease-out;
+}
+.btn-link:hover { box-shadow: var(--neu-hover); transform: translateY(-1px); }
+.btn-link:active { box-shadow: var(--neu-pressed); }
+
+/* ===== 底部：凹陷细线分隔（不用实边框）===== */
+.footer {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-top: 18px; padding-top: 16px;
+  font-size: 11px; color: var(--text-3); font-weight: 500;
+  position: relative;
+}
+.footer::before {
+  content: ""; position: absolute; top: 0; left: 12px; right: 12px; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--color-shadow-grey) 20%, var(--color-shadow-grey) 80%, transparent);
+  box-shadow: 0 1px 0 var(--color-highlight);
+  opacity: .6;
+}
+.footer #backendLabel { font-family: monospace; }
+.footer a { color: var(--color-blurple); text-decoration: none; font-weight: 600; }
+.footer a:hover { text-decoration: underline; }
+
+/* ===== 预处理开关：凹陷行 + blurple 勾选 ===== */
+.toggle-row {
+  display: flex; align-items: center; gap: 10px;
+  margin-bottom: 14px; padding: 10px 14px;
+  background: var(--color-base); border-radius: var(--radius-input);
+  box-shadow: var(--neu-recessed-sm);
+  cursor: pointer; user-select: none;
+  font-size: 12px; color: var(--text-2); font-weight: 500; letter-spacing: .02em;
+}
+.toggle-row input[type=checkbox] {
+  width: 17px; height: 17px; accent-color: var(--color-blurple);
+  cursor: pointer; flex-shrink: 0;
+}

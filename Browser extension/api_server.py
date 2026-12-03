@@ -1,0 +1,363 @@
+"""
+OOTDiffusion 虚拟换装 - HTTP 推理后端（FastAPI）
+供浏览器插件调用。
+
+本文件独立存放于 Browser extension/，【不修改 OOTDiffusion 项目内任何文件】，
+仅通过 sys.path 复用其底层推理模块（ootd / preprocess / utils_ootd）。
+之所以不直接 import gradio_ootd，是因为该模块在顶层执行 block.launch() 会阻塞。
+
+==================== 启动方式 ====================
+（在 OOTDiffusion 目录下用其 venv 运行，保证相对路径/checkpoints 解析正确）
+
+    d:\毕业论文项目\OOTDiffusion\venv\Scripts\python.exe ^
+        d:\毕业论文项目\Browser extension\api_server.py
+
+启动后监听 http://127.0.0.1:8000
+
+==================== 接口说明 ====================
+GET  /health        健康检查 + 模型加载状态
+GET  /docs          FastAPI 自动文档（可在线调试）
+POST /api/tryon     虚拟试穿（multipart/form-data）
+    model_image : 模特图（必填）
+    cloth_image : 服装图（必填）
+    category    : Upper-body | Lower-body | Dress （默认 Upper-body）
+    model_type  : dc | hd （默认 dc，dc 支持全部三种类别）
+    n_steps         : int   推理步数（默认 25，与 Gradio 端一致）
+    image_scale     : float 引导强度（默认 1.5，与 Gradio 端一致）
+    auto_preprocess : bool  是否对服装图做去背景/去水印预处理（默认 true）
+    seed            : int   随机种子（默认 -1）
+返回: {"image": "<base64 PNG>", "elapsed": 秒数, "category":..., "model_type":...}
+"""
+
+import io
+import sys
+import threading
+import time
+import base64
+import traceback
+import warnings
+from pathlib import Path
+
+# pydantic v2 会对 "model_*" 字段名发出保护命名空间警告；这里参数名合法且不影响功能，屏蔽之
+warnings.filterwarnings("ignore", message=r"Field .* has conflict with protected namespace")
+
+# ---------------------------------------------------------------------------
+# 路径定位：把 OOTDiffusion 项目根加入 sys.path，复用其代码（只读引用）
+# ---------------------------------------------------------------------------
+EXT_DIR = Path(__file__).resolve().parent               # .../Browser extension
+PROJECT_ROOT = EXT_DIR.parent / "OOTDiffusion"          # .../OOTDiffusion
+# PROJECT_ROOT：找 ootd / preprocess 包；run/：找同目录下的 utils_ootd.py
+# （gradio_ootd.py 运行时靠"脚本目录自动入路径"找到 utils_ootd，本文件不在 run/ 下，需显式加入）
+sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT / "run"))
+
+import torch                                            # noqa: E402
+from PIL import Image                                   # noqa: E402
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware      # noqa: E402
+
+from utils_ootd import get_mask_location                # noqa: E402
+from preprocess.openpose.run_openpose import OpenPose   # noqa: E402
+from preprocess.humanparsing.run_parsing import Parsing # noqa: E402
+from ootd.inference_ootd_hd import OOTDiffusionHD       # noqa: E402
+from ootd.inference_ootd_dc import OOTDiffusionDC       # noqa: E402
+from gpu_lock import acquire_gpu_lock, release_gpu_lock  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# 模型加载策略（与 gradio_ootd.py 保持一致）：
+#   - openpose / parsing：【懒加载】首次推理时才加载（约几百 MB 显存），
+#     避免服务启动即占显存，且 /health 能即时响应、启动失败早暴露。
+#   - OOTDiffusionHD/DC：首次请求对应类型时懒加载（约 3GB，加载完会释放另一个）。
+# ---------------------------------------------------------------------------
+openpose_model = None
+parsing_model = None
+_ootd_models = {}
+_model_loaded = {"hd": False, "dc": False}
+
+# GPU 推理是独占资源：
+#   - 线程内：_infer_lock 串行化本进程的推理请求（含模型切换），避免并发 OOM 与竞态。
+#   - 跨进程：gpu_lock 命名互斥体，防止 Gradio(7860) 与插件后端(8000) 同时抢 GPU。
+_infer_lock = threading.Lock()
+# 秒：覆盖最慢的单次推理（本机实测首次约 170s），让并发请求排队等待而非立即 429
+LOCK_WAIT_TIMEOUT = 300.0
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024   # 单张上传上限 20MB
+MAX_REQUEST_BYTES = 50 * 1024 * 1024  # 整个 multipart 请求体上限（两张 20MB + 封装开销），Content-Length 早拒
+MIN_IMAGE_SIDE = 64        # 图片短边下限（像素），过小视为无效
+_IMAGE_STD_MIN = 2.0       # 灰度标准差下限，低于此视为空白/纯色图
+_ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg",
+                        "image/webp", "image/bmp", "image/gif"}
+
+
+class GPUBusyError(RuntimeError):
+    """GPU 被其他进程占用（跨进程互斥超时）。"""
+
+
+def _ensure_preprocess_loaded():
+    """首次推理时加载 openpose / parsing（懒加载）；已加载则直接返回。"""
+    global openpose_model, parsing_model
+    if openpose_model is None:
+        print("[api_server] 首次请求：加载 OpenPose / Parsing 预处理模型...")
+        openpose_model = OpenPose(0)
+        parsing_model = Parsing(0)
+        print("[api_server] 预处理模型加载完成")
+
+
+def _release_ootd_model(model_type):
+    """显式释放指定模型的显存（搬 CPU → 删引用 → gc → empty_cache）。
+
+    pipeline 启用了 enable_model_cpu_offload() 会形成循环引用，仅 del 可能延迟回收，
+    紧接着加载新模型有 OOM 风险；先 .to('cpu') 把 GPU 参数张量迁走，不等 GC。
+    """
+    if model_type not in _ootd_models:
+        return
+    old = _ootd_models.pop(model_type)
+    for attr in ("pipe", "image_encoder", "text_encoder"):
+        mod = getattr(old, attr, None)
+        if mod is not None:
+            try:
+                mod.to("cpu")
+            except Exception:
+                pass
+    del old
+    import gc
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    _model_loaded[model_type] = False
+
+
+def get_ootd_model(model_type):
+    other = "dc" if model_type == "hd" else "hd"
+    _release_ootd_model(other)
+    if model_type not in _ootd_models:
+        cls = OOTDiffusionHD if model_type == "hd" else OOTDiffusionDC
+        _ootd_models[model_type] = cls(0)
+        _model_loaded[model_type] = True
+    return _ootd_models[model_type]
+
+
+def _free_preprocess_gpu():
+    if openpose_model is None:
+        return
+    try:
+        openpose_model.preprocessor.to("cpu")
+    except Exception:
+        pass
+    torch.cuda.empty_cache()
+
+
+def _load_preprocess_gpu():
+    if openpose_model is None:
+        return
+    try:
+        openpose_model.preprocessor.to(f"cuda:{openpose_model.gpu_id}")
+    except Exception:
+        pass
+
+
+# 类别映射：前端传 "Upper-body" / "Lower-body" / "Dress"
+category_dict = ["upperbody", "lowerbody", "dress"]
+category_dict_utils = ["upper_body", "lower_body", "dresses"]
+_CATEGORY_MAP = {"Upper-body": 0, "Lower-body": 1, "Dress": 2}
+
+
+def _prepare_garm(garm_img, auto_preprocess):
+    """服装图预处理：开启时先做去背景/去水印，失败回退原图（不阻塞推理），与 gradio_ootd._prepare_garm 对齐。"""
+    img = garm_img
+    if auto_preprocess:
+        try:
+            from preprocess_garment import preprocess_garment_image
+            img = preprocess_garment_image(img)
+        except Exception as e:
+            print(f"[warn] 服装图预处理失败，使用原图: {e}")
+    return img.convert("RGB").resize((768, 1024))
+
+
+def _read_image_bytes(upload, name):
+    """读取上传字节并校验类型/大小；失败抛 HTTPException(400)。
+    分块读取：超限立即中断，避免超大文件先整体读入内存再被拒（防内存撑爆）。"""
+    ctype = (upload.content_type or "").lower()
+    if ctype and ctype not in _ALLOWED_IMAGE_TYPES:
+        raise HTTPException(
+            400, f"{name} 不支持的图片类型: {ctype}（仅支持 PNG/JPG/WEBP/BMP/GIF）")
+    chunks, total = [], 0
+    while True:
+        chunk = upload.file.read(1024 * 1024)  # 每次 1MB
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                400, f"{name} 过大（>{MAX_UPLOAD_BYTES // 1024}KB 上限）")
+        chunks.append(chunk)
+    data = b"".join(chunks)
+    if not data:
+        raise HTTPException(400, f"{name} 为空文件")
+    return data
+
+
+def _validate_decoded_image(img, name):
+    """解码后校验：尺寸下限 + 非空白（避免纯色/空白图浪费一次推理）。"""
+    import numpy as _np
+    if img.width < MIN_IMAGE_SIDE or img.height < MIN_IMAGE_SIDE:
+        raise HTTPException(
+            400, f"{name} 尺寸过小（{img.width}x{img.height}），"
+                 f"请至少 {MIN_IMAGE_SIDE}x{MIN_IMAGE_SIDE}")
+    if float(_np.array(img.convert("L")).std()) < _IMAGE_STD_MIN:
+        raise HTTPException(400, f"{name} 疑似空白/纯色图，无法识别内容，请重新上传")
+
+
+def run_tryon(model_img, garm_img, category, model_type="dc",
+              n_steps=25, image_scale=1.5, seed=-1, auto_preprocess=True):
+    """
+    执行一次虚拟试穿推理。
+    :param model_img: PIL.Image 模特图
+    :param garm_img:  PIL.Image 服装图
+    :param auto_preprocess: 是否对服装图做去背景/去水印预处理（默认开启）
+    :return: PIL.Image 第一张结果图
+    """
+    # 跨进程互斥：防止与 Gradio 等其他进程同时占用 GPU 导致 OOM
+    gpu_lock_h = acquire_gpu_lock(LOCK_WAIT_TIMEOUT)
+    if gpu_lock_h is None:
+        raise GPUBusyError("GPU 正被其他进程占用（如 Gradio 正在推理），请稍后再试")
+    try:
+        cat_idx = _CATEGORY_MAP.get(category, 0)
+        _ensure_preprocess_loaded()
+        _load_preprocess_gpu()
+        ootd_model = get_ootd_model(model_type)
+        with torch.no_grad():
+            garm = _prepare_garm(garm_img, auto_preprocess)
+            vton = model_img.convert("RGB").resize((768, 1024))
+            keypoints = openpose_model(vton.resize((384, 512)))
+            model_parse, _ = parsing_model(vton.resize((384, 512)))
+            _free_preprocess_gpu()
+            # get_mask_location 内含关键点边界校验，不足时抛 ValueError
+            mask, mask_gray = get_mask_location(
+                model_type, category_dict_utils[cat_idx], model_parse, keypoints
+            )
+            mask = mask.resize((768, 1024), Image.NEAREST)
+            mask_gray = mask_gray.resize((768, 1024), Image.NEAREST)
+            masked_vton_img = Image.composite(mask_gray, vton, mask)
+            images = ootd_model(
+                model_type=model_type,
+                category=category_dict[cat_idx],
+                image_garm=garm,
+                image_vton=masked_vton_img,
+                mask=mask,
+                image_ori=vton,
+                num_samples=1,
+                num_steps=n_steps,
+                image_scale=image_scale,
+                seed=seed,
+            )
+        if isinstance(images, (list, tuple)):
+            return images[0]
+        return images
+    finally:
+        release_gpu_lock(gpu_lock_h)
+
+
+# ---------------------------------------------------------------------------
+# FastAPI 应用
+# ---------------------------------------------------------------------------
+app = FastAPI(title="OOTDiffusion Tryon API")
+
+# CORS 收敛：仅允许浏览器插件（chrome-extension:// / extension://）与本机回环访问，
+# 方法限定 GET/POST，请求头限定 Content-Type——缩小攻击面，同时不影响插件调用。
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://127.0.0.1:8000", "http://localhost:8000"],
+    allow_origin_regex=r"(chrome-extension|extension)://.*",
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.get("/")
+def root():
+    return {
+        "name": "OOTDiffusion Tryon API",
+        "status": "running",
+        "endpoint": "/api/tryon",
+        "docs": "/docs",
+        "health": "/health",
+    }
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok",
+            "model_loaded": _model_loaded,
+            "preprocess_loaded": openpose_model is not None,
+            "busy": _infer_lock.locked()}
+
+
+@app.post("/api/tryon")
+def tryon(
+    request: Request,
+    model_image: UploadFile = File(...),
+    cloth_image: UploadFile = File(...),
+    category: str = Form("Upper-body"),
+    model_type: str = Form("dc"),
+    n_steps: int = Form(25),
+    image_scale: float = Form(1.5),
+    auto_preprocess: bool = Form(True),
+    seed: int = Form(-1),
+):
+    # 请求体大小硬限制：Content-Length 超限时直接 413（防 DoS）。
+    # 即使 body 先被 Starlette 暂存到磁盘临时文件，也不会再读入应用内存；
+    # 无 Content-Length（chunked）的场景由 _read_image_bytes 分块读取兜底，双重保护。
+    cl = request.headers.get("content-length")
+    if cl is not None and cl.isdigit() and int(cl) > MAX_REQUEST_BYTES:
+        raise HTTPException(413, f"请求体过大（{int(cl) // 1024 // 1024}MB > {MAX_REQUEST_BYTES // 1024 // 1024}MB 上限）")
+    if category not in _CATEGORY_MAP:
+        raise HTTPException(400, f"category 必须是 {list(_CATEGORY_MAP)}")
+    if model_type not in ("hd", "dc"):
+        raise HTTPException(400, "model_type 必须是 hd 或 dc")
+
+    # 上传校验 + 空图校验放在推理锁之前：坏请求不应阻塞真实推理的 GPU 锁
+    try:
+        model_img = Image.open(io.BytesIO(_read_image_bytes(model_image, "模特图"))).convert("RGB")
+        garm_img = Image.open(io.BytesIO(_read_image_bytes(cloth_image, "服装图"))).convert("RGB")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(400, f"图片解析失败: {e}")
+    _validate_decoded_image(model_img, "模特图")
+    _validate_decoded_image(garm_img, "服装图")
+
+    # 并发闸门：占显存前先抢占推理锁，确保 GPU 串行使用（含模型切换），消除 OOM 与竞态
+    acquired = _infer_lock.acquire(timeout=LOCK_WAIT_TIMEOUT)
+    if not acquired:
+        raise HTTPException(429, "服务正忙，已有一个推理正在进行，请等待完成后再试")
+    try:
+        t0 = time.time()
+        try:
+            result = run_tryon(model_img, garm_img, category, model_type,
+                               n_steps, image_scale, seed, auto_preprocess)
+        except GPUBusyError as e:
+            raise HTTPException(429, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            traceback.print_exc()
+            raise HTTPException(500, f"推理失败: {e}")
+
+        buf = io.BytesIO()
+        result.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode()
+        return {
+            "image": b64,
+            "elapsed": round(time.time() - t0, 1),
+            "category": category,
+            "model_type": model_type,
+        }
+    finally:
+        _infer_lock.release()
+
+
+if __name__ == "__main__":
+    import uvicorn
+    print(f"[api_server] PROJECT_ROOT = {PROJECT_ROOT}")
+    print("[api_server] 启动中，监听 http://127.0.0.1:8000  (首次请求会加载模型约30-60s)")
+    uvicorn.run(app, host="127.0.0.1", port=8000)

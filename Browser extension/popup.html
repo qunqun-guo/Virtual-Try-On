@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>虚拟试穿</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <h1>虚拟试穿</h1>
+        <span class="sub">OOTDiffusion</span>
+      </header>
+
+      <div class="upload-row">
+        <label class="upload-box has-image" id="modelBox">
+          <input type="file" id="modelInput" accept="image/*" hidden />
+          <div class="upload-placeholder">
+            <div class="ph-icon">👤</div>
+            <div class="ph-text">模特图</div>
+          </div>
+          <img
+            class="preview"
+            id="modelPreview"
+            src="default_model.png?v=2"
+            alt=""
+          />
+          <span class="img-caption">模特图</span>
+        </label>
+        <div class="arrow">→</div>
+        <label class="upload-box has-image" id="clothBox">
+          <input type="file" id="clothInput" accept="image/*" hidden />
+          <div class="upload-placeholder">
+            <div class="ph-icon">👕</div>
+            <div class="ph-text">服装图</div>
+            <div class="ph-hint" id="clothHint"></div>
+          </div>
+          <img
+            class="preview"
+            id="clothPreview"
+            src="default_cloth.png?v=1"
+            alt=""
+          />
+          <span class="img-caption">服装图</span>
+        </label>
+      </div>
+
+      <div class="controls">
+        <div class="field">
+          <label for="category">服装类别</label>
+          <select id="category">
+            <option value="Upper-body">上装 Upper-body</option>
+            <option value="Lower-body">下装 Lower-body</option>
+            <option value="Dress">连衣裙 Dress</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="modelType">模型</label>
+          <select id="modelType">
+            <option value="dc">全身 DC（推荐）</option>
+            <option value="hd">半身 HD（仅上装）</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="field">
+          <label for="steps">推理步数 <span id="stepsVal">25</span></label>
+          <input
+            type="range"
+            id="steps"
+            min="10"
+            max="40"
+            value="25"
+            step="1"
+          />
+        </div>
+        <div class="field">
+          <label for="scale">引导强度 <span id="scaleVal">1.5</span></label>
+          <input
+            type="range"
+            id="scale"
+            min="1.0"
+            max="5.0"
+            value="1.5"
+            step="0.1"
+          />
+        </div>
+      </div>
+
+      <label class="toggle-row">
+        <input type="checkbox" id="autoPrep" checked />
+        <span>自动预处理服装图（去背景 / 去水印）</span>
+      </label>
+
+      <button id="generateBtn" class="generate-btn" disabled>
+        生成试穿效果
+      </button>
+
+      <div class="status" id="status"></div>
+
+      <div class="result-wrap" id="resultWrap" hidden>
+        <img id="resultImg" alt="试穿结果" />
+        <div class="result-actions">
+          <a id="downloadBtn" class="btn-link" download="tryon_result.png"
+            >下载结果</a
+          >
+          <button id="showOnPageBtn" class="btn-link">在页面上对比</button>
+        </div>
+      </div>
+
+      <footer class="footer">
+        <span id="backendLabel">后端: 未设置</span>
+        <a href="#" id="openOptions">设置</a>
+      </footer>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>
