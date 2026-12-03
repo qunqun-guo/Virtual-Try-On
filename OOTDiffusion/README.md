@@ -17,6 +17,8 @@ Our model checkpoints trained on [VITON-HD](https://github.com/shadow2496/VITON-
 * 🤗 [Hugging Face link](https://huggingface.co/levihsu/OOTDiffusion) for ***checkpoints*** (ootd, humanparsing, and openpose)
 * 📢📢 We support ONNX for [humanparsing](https://github.com/GoGoDuck912/Self-Correction-Human-Parsing) now. Most environmental issues should have been addressed : )
 * Please also download [clip-vit-large-patch14](https://huggingface.co/openai/clip-vit-large-patch14) into ***checkpoints*** folder
+* Please download the [VITON-HD](https://github.com/shadow2496/VITON-HD) dataset into the `data/viton_hd` folder
+> Note: the `checkpoints/` and `data/viton_hd/` folders are excluded from version control (`.gitignore`), so they must be downloaded manually after cloning this repository.
 * We've only tested our code and models on Linux (Ubuntu 22.04)
 
 ![demo](images/demo.png)&nbsp;
