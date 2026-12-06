@@ -28,6 +28,7 @@ import json
 import time
 import argparse
 import traceback
+import shutil
 from pathlib import Path
 from datetime import datetime
 
@@ -53,7 +54,6 @@ from ootd.inference_ootd_dc import OOTDiffusionDC
 # 指标库
 from skimage.metrics import structural_similarity as ssim_func
 from skimage.metrics import peak_signal_noise_ratio as psnr_func
-from skimage.color import rgb2gray
 import lpips
 import torchvision.transforms.functional as TF
 
@@ -194,9 +194,11 @@ def compute_metrics(gen_img, gt_img, parse_path, category_key, device="cuda"):
     gt = _to_np(gt_img)
 
     # --- 全图指标 ---
-    gen_g = rgb2gray(gen)
-    gt_g = rgb2gray(gt)
-    ssim_full, ssim_map = ssim_func(gen_g, gt_g, full=True, data_range=1.0)
+    # SSIM 用彩色（channel_axis=2），与 run/eval_metrics.py 口径一致，便于两条链路交叉验证
+    ssim_full, ssim_map = ssim_func(gen, gt, channel_axis=2, data_range=255, full=True)
+    # 彩色 ssim_map 形状为 (H,W,3)，对通道取均值得到单通道相似度图，供 masked 指标使用
+    if ssim_map.ndim == 3:
+        ssim_map = ssim_map.mean(axis=2)
     psnr_val = psnr_func(gt, gen, data_range=255.0)
     lpips_val = _lpips_score(gen, gt, device)
 
@@ -364,6 +366,43 @@ def run_generation(mm, items, out_dir, args):
 
 
 # ===========================================================================
+# FID 辅助：收集与生成图配对的 GT 子集，保证两个分布对等
+# ===========================================================================
+def _collect_paired_gt(gen_dir, gt_image_dir, out_dir):
+    """把与生成图（按 stem 配对）对应的 GT 复制到临时目录，返回该目录；无可用 GT 返回 None。
+
+    背景：FID 要求两个分布同类对等。若生成集只是 test 集的子集/单类别，却拿全 test 集
+    GT 去比，分布差异会被放大，FID 失真偏高。故 GT 集只取与生成图配对的那部分。
+    """
+    gen_dir = Path(gen_dir)
+    gt_image_dir = Path(gt_image_dir)
+    stems = {p.stem for p in gen_dir.iterdir()
+             if p.is_file() and p.suffix.lower() in IMG_EXTS}
+    if not stems:
+        return None
+    gt_subset = Path(out_dir) / "_fid_gt_subset"
+    gt_subset.mkdir(parents=True, exist_ok=True)
+    # 清理上次残留，避免历史文件污染本次分布
+    for old in gt_subset.iterdir():
+        try:
+            if old.is_file():
+                old.unlink()
+        except Exception:
+            pass
+    count = 0
+    for stem in stems:
+        gt = find_file(gt_image_dir, stem)
+        if gt is not None and gt.exists():
+            shutil.copy(gt, gt_subset / f"{stem}{gt.suffix}")
+            count += 1
+    if count == 0:
+        return None
+    print(f"[FID] 配对 GT 子集: {count} 张 ↔ 生成集 {len(stems)} 张（已复制到 {gt_subset}）",
+          flush=True)
+    return gt_subset
+
+
+# ===========================================================================
 # 汇总：聚合逐样本指标 → CSV + 均值 + FID
 # ===========================================================================
 def aggregate(out_dir, data_dir, split, args):
@@ -403,21 +442,29 @@ def aggregate(out_dir, data_dir, split, args):
         if (out_dir / "failures.json").exists() else 0
 
     # --- FID ---
+    # GT 集只取与生成图配对的子集（而非全 test 集），保证两个分布对等
     fid_val = None
     gen_dir = out_dir / "generated"
-    gt_dir = Path(data_dir) / split / "image"
-    if gen_dir.exists() and gt_dir.exists() and any(gen_dir.iterdir()):
-        try:
-            from cleanfid import fid
-            print("计算 FID（生成集 vs GT 集）...", flush=True)
-            fid_val = fid.compute_fid(
-                str(gen_dir), str(gt_dir), mode="clean",
-                num_workers=0, device=torch.device("cuda"), verbose=True,
-            )
-            summary["fid"] = round(float(fid_val), 4)
-        except Exception as e:
-            print(f"FID 计算失败: {e}", flush=True)
-            summary["fid_error"] = str(e)[:200]
+    gt_image_dir = Path(data_dir) / split / "image"
+    if gen_dir.exists() and gt_image_dir.exists() and any(gen_dir.iterdir()):
+        gt_subset = _collect_paired_gt(gen_dir, gt_image_dir, out_dir)
+        if gt_subset is not None:
+            try:
+                from cleanfid import fid
+                print(f"计算 FID（生成集 {gen_dir} vs 配对 GT 子集 {gt_subset}）...", flush=True)
+                fid_val = fid.compute_fid(
+                    str(gen_dir), str(gt_subset), mode="clean",
+                    num_workers=0, device=torch.device("cuda"), verbose=True,
+                )
+                summary["fid"] = round(float(fid_val), 4)
+                summary["fid_n_gen"] = len([p for p in gen_dir.iterdir() if p.is_file()])
+                summary["fid_n_gt"] = len([p for p in gt_subset.iterdir() if p.is_file()])
+            except Exception as e:
+                print(f"FID 计算失败: {e}", flush=True)
+                summary["fid_error"] = str(e)[:200]
+        else:
+            print("未找到与生成图配对的 GT，跳过 FID。", flush=True)
+            summary["fid_error"] = "no paired GT found for generated images"
 
     with open(out_dir / "summary.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
@@ -437,6 +484,21 @@ def aggregate(out_dir, data_dir, split, args):
     print(f"详细 CSV     : {csv_path}")
     print(f"汇总 JSON    : {out_dir / 'summary.json'}")
     print("=" * 50)
+
+
+def _latest_run_dir(out_dir):
+    """返回 out_dir 下最近修改的 run 子目录；不存在则 None。
+
+    供 --fid-only / --metrics-only 在未指定 --run-name 时自动定位已有输出，
+    避免新建空目录导致静默空跑（gen_dir 为空 → 全部样本被跳过）。
+    """
+    out_dir = Path(out_dir)
+    if not out_dir.exists():
+        return None
+    subs = [d for d in out_dir.iterdir() if d.is_dir()]
+    if not subs:
+        return None
+    return max(subs, key=lambda d: d.stat().st_mtime)
 
 
 # ===========================================================================
@@ -467,14 +529,23 @@ def main():
     cat_map = {"Upper-body": 0, "Lower-body": 1, "Dress": 2}
     args.category_idx = cat_map[args.category]
 
-    # 输出子目录
+    # 输出子目录：--fid-only / --metrics-only 需要已有生成结果，
+    # 未指定 --run-name 时自动选 out-dir 下最近的 run 子目录，避免新建空目录导致静默空跑。
+    need_existing = args.fid_only or args.metrics_only
     if args.run_name:
         run_dir = Path(args.out_dir) / args.run_name
+    elif need_existing:
+        run_dir = _latest_run_dir(Path(args.out_dir))
+        if run_dir is None:
+            sys.exit(f"[错误] --fid-only/--metrics-only 需要已有输出目录，但 "
+                     f"{Path(args.out_dir)} 下无 run 子目录。请用 --run-name 指定。")
     else:
         ts = datetime.now().strftime("%m%d_%H%M")
         run_dir = Path(args.out_dir) / f"{args.model_type}_n{args.num_steps}_s{args.seed}_{ts}"
     run_dir.mkdir(parents=True, exist_ok=True)
     print(f"输出目录: {run_dir}", flush=True)
+    if need_existing and not (run_dir / "generated").exists():
+        print(f"[警告] {run_dir / 'generated'} 不存在，可能没有生成图可供处理。", flush=True)
 
     if args.fid_only:
         aggregate(run_dir, args.data_dir, args.split, args)

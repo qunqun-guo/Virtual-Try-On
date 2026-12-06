@@ -23,7 +23,17 @@ dist/
 # ====== 大体积模型权重与数据集（不纳入版本控制，可重新获取）======
 OOTDiffusion/checkpoints/
 data/viton_hd/
+# cleanfid 下载的 Inception 权重
 data/eval/pt_inception-2015-12-05-6726825d.pth
+
+# ====== 评测运行产物（脚本输出，可重新生成，不纳入版本控制）======
+data/eval/generated/
+data/eval/_gt_ref/
+data/eval/_fid_gt_subset/
+data/eval/comparison_grid.png
+data/eval/metrics_*.png
+data/eval/metrics_*.json
+data/eval/metrics_*.txt
 
 # 模型权重扩展名兜底（防止散落的大权重被误提交）
 *.ckpt
@@ -62,8 +72,9 @@ desktop.ini
 .trae-html-share-packages/
 .screenshots/
 
-# ====== 空的测试结果临时目录 ======
-测试结果文件夹/
+# ====== 测试数据与生成结果图（不纳入版本控制，可重新获取/生成）======
+Test data/
+测试结果图片/
 
 # ====== 本机系统配置（注册表策略等，不纳入版本库）======
 *.reg

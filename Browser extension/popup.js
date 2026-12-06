@@ -1,8 +1,10 @@
 // popup.js —— 插件主界面：上传双图、调用后端 /api/tryon、展示结果
 (() => {
-  // 非扩展环境（直接用浏览器打开预览）时，chrome.* 扩展 API 不存在，提供降级 mock 避免报错；
-  // 真实扩展环境下 chrome.storage.local 已存在，此段不会执行，对扩展无任何影响。
-  if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
+  // 非扩展环境（直接用浏览器打开预览）时，chrome.* 扩展 API 可能缺失或不完整；
+  // 采用"补全式"mock：只补齐缺失部分，绝不覆盖扩展已提供的真实 API。
+  // 真实扩展环境下 storage/tabs 等均已存在，此段不会改动任何真实行为。
+  if (typeof chrome === "undefined") { window.chrome = {}; }
+  if (!chrome.storage || !chrome.storage.local) {
     const _s = {};
     const store = {
       get(keys) {
@@ -14,13 +16,33 @@
       set(items) { Object.assign(_s, items); return Promise.resolve(); },
       remove(keys) { (Array.isArray(keys) ? keys : [keys]).forEach(k => delete _s[k]); return Promise.resolve(); },
     };
-    window.chrome = {
-      storage: { local: store, sync: store },
-      tabs: { query: async () => [], sendMessage: () => {} },
-      runtime: { openOptionsPage: () => alert("请在扩展中打开设置页") },
-      action: { openPopup: () => {} },
-    };
+    chrome.storage = { local: store, sync: store };
   }
+  if (!chrome.tabs) chrome.tabs = {};
+  if (typeof chrome.tabs.query !== "function") chrome.tabs.query = async () => [];
+  if (typeof chrome.tabs.sendMessage !== "function") chrome.tabs.sendMessage = () => {};
+  // 非扩展环境下截图 API 不可用，返回一张占位图，便于在浏览器里直接预览裁剪交互
+  if (typeof chrome.tabs.captureVisibleTab !== "function") {
+    const _fakeShot = (() => {
+      try {
+        const c = document.createElement("canvas");
+        c.width = 420; c.height = 300;
+        const g = c.getContext("2d");
+        g.fillStyle = "#cfd4dc"; g.fillRect(0, 0, 420, 300);
+        g.fillStyle = "#6d5dfc"; g.fillRect(130, 70, 160, 160);
+        g.fillStyle = "#fff"; g.font = "15px sans-serif";
+        g.fillText("预览：截图占位图（真实扩展中截取当前网页）", 60, 155);
+        return c.toDataURL("image/png");
+      } catch (e) { return ""; }
+    })();
+    chrome.tabs.captureVisibleTab = async () => _fakeShot;
+  }
+  if (!chrome.runtime) chrome.runtime = {};
+  if (typeof chrome.runtime.openOptionsPage !== "function") {
+    chrome.runtime.openOptionsPage = () => alert("请在扩展中打开设置页");
+  }
+  if (!chrome.action) chrome.action = {};
+  if (typeof chrome.action.openPopup !== "function") chrome.action.openPopup = () => {};
 
   const $ = (id) => document.getElementById(id);
   const DEFAULT_BACKEND = "http://127.0.0.1:8000";
@@ -35,6 +57,11 @@
   const stepsVal = $("stepsVal"), scaleVal = $("scaleVal");
   const autoPrepEl = $("autoPrep");
   const backendLabel = $("backendLabel"), clothHint = $("clothHint");
+  // 截图功能相关元素
+  const captureBtn = $("captureBtn");
+  const cropModal = $("cropModal"), cropModalClose = $("cropModalClose");
+  const cropStage = $("cropStage"), cropImage = $("cropImage"), cropSelection = $("cropSelection");
+  const cropCancelBtn = $("cropCancelBtn"), cropConfirmBtn = $("cropConfirmBtn");
 
   let modelFile = null, clothFile = null;
   let lastResultDataUrl = null;
@@ -78,6 +105,200 @@
   scaleEl.addEventListener("input", () => { scaleVal.textContent = scaleEl.value; updateRangeFill(scaleEl); });
   updateRangeFill(stepsEl);
   updateRangeFill(scaleEl);
+
+  // ---------- 参数说明弹窗（点击 ? 按钮介绍推理步数 / 引导强度的影响）----------
+  const HELP_CONTENT = {
+    steps: {
+      title: "推理步数（n_steps）",
+      html:
+        '<p>扩散模型从随机噪声一步步"打磨"出最终图像的<strong>迭代次数</strong>。</p>' +
+        '<ul>' +
+        '<li><strong>调高</strong>：细节更丰富、边缘更清晰、纹理更细腻，但生成速度变慢、耗时增加。</li>' +
+        '<li><strong>调低</strong>：生成更快，但步数过低（如低于 15）会出现模糊、噪点、服装纹理丢失。</li>' +
+        '<li><strong>建议</strong>：默认 25 是画质与速度的平衡点；想更快可降到 15–20，追求细节可升到 30–40。</li>' +
+        '</ul>' +
+        '<p class="help-range">当前可调范围：<strong>10 – 40</strong></p>',
+    },
+    scale: {
+      title: "引导强度（image_scale）",
+      html:
+        '<p>模型对服装参考图的<strong>"遵循程度"</strong>，决定生成结果有多贴近你上传的服装原图。</p>' +
+        '<ul>' +
+        '<li><strong>调高</strong>：更贴合服装原图的颜色、图案、款式，服装还原度高；但过高（如大于 3）可能出现过曝、色偏、伪影或人物不自然。</li>' +
+        '<li><strong>调低</strong>：生成更自由、与模特融合更自然，但服装特征可能变弱，看起来像换了一件衣服。</li>' +
+        '<li><strong>建议</strong>：默认 1.5 适合大多数情况；服装细节重要（花纹、logo、特殊剪裁）时可适当升到 2.0–2.5。</li>' +
+        '</ul>' +
+        '<p class="help-range">当前可调范围：<strong>1.0 – 5.0</strong></p>',
+    },
+  };
+
+  const helpModal = $("helpModal");
+  const helpModalTitle = $("helpModalTitle");
+  const helpModalBody = $("helpModalBody");
+  const helpModalClose = $("helpModalClose");
+
+  function openHelpModal(key) {
+    const c = HELP_CONTENT[key];
+    if (!c) return;
+    document.querySelectorAll(".neu-select.open").forEach((w) => w.classList.remove("open"));
+    helpModalTitle.textContent = c.title;
+    helpModalBody.innerHTML = c.html;
+    helpModal.hidden = false;
+  }
+  function closeHelpModal() { helpModal.hidden = true; }
+
+  document.querySelectorAll(".help-btn").forEach((btn) => {
+    btn.addEventListener("click", (e) => { e.stopPropagation(); openHelpModal(btn.dataset.help); });
+  });
+  helpModalClose.addEventListener("click", (e) => { e.stopPropagation(); closeHelpModal(); });
+  helpModal.addEventListener("click", (e) => { if (e.target === helpModal) closeHelpModal(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!cropModal.hidden) { closeCropModal(); return; }   // 裁剪弹窗优先关闭
+    closeHelpModal();
+  });
+
+  // ---------- 截图功能：截取当前网页 → 框选裁剪 → 作为服装图 ----------
+  // 复用既有渲染链路：裁剪得到 File 后，与本地上传走同一套赋值（不改动 bindPreview）
+  function applyClothFile(file, hint) {
+    clothFile = file;
+    clothPreview.src = URL.createObjectURL(file);
+    clothPreview.hidden = false;
+    clothBox.classList.add("has-image");
+    if (hint != null) clothHint.textContent = hint;
+    updateGenerateBtn();
+  }
+
+  function postPanel(action) {
+    // 通知 float-panel（父页面）隐藏/恢复浮动面板，避免把面板本身截进图里
+    try { window.parent.postMessage({ source: "ootd-popup", action }, "*"); } catch (e) {}
+  }
+
+  async function captureCurrentTab() {
+    captureBtn.disabled = true;
+    statusEl.className = "status";
+    statusEl.textContent = "正在截取当前网页…";
+    try {
+      postPanel("hide-panel");                                  // 先隐藏浮动面板
+      await new Promise((r) => setTimeout(r, 180));             // 等一帧重绘，确保面板已消失
+      let dataUrl;
+      try {
+        dataUrl = await chrome.tabs.captureVisibleTab(null, { format: "png" });
+      } finally {
+        postPanel("show-panel");                                // 无论成败都恢复面板
+      }
+      if (!dataUrl) throw new Error("未获取到截图");
+      await openCropModal(dataUrl);
+      statusEl.textContent = "请框选服装区域，确认后作为服装图";
+    } catch (err) {
+      statusEl.className = "status error";
+      statusEl.textContent = "截图失败：" + (err && err.message ? err.message : err);
+    } finally {
+      captureBtn.disabled = false;
+    }
+  }
+  captureBtn.addEventListener("click", captureCurrentTab);
+
+  // ---- 裁剪弹窗：在截图上拖拽框选（rubber-band）----
+  let cropRect = null;    // 当前选区 {x,y,w,h}，相对于 cropStage 的显示坐标
+  let cropStart = null;   // 拖拽起点
+
+  function openCropModal(dataUrl) {
+    return new Promise((resolve) => {
+      cropImage.onload = () => {
+        cropRect = null; cropStart = null;
+        resetCropSelection();
+        cropConfirmBtn.disabled = true;
+        cropModal.hidden = false;
+        resolve();
+      };
+      cropImage.onerror = () => resolve();
+      cropImage.src = dataUrl;
+    });
+  }
+  function closeCropModal() {
+    cropModal.hidden = true;
+    cropRect = null; cropStart = null;
+    resetCropSelection();
+  }
+  function resetCropSelection() {
+    cropSelection.hidden = true;
+    cropSelection.style.left = ""; cropSelection.style.top = "";
+    cropSelection.style.width = ""; cropSelection.style.height = "";
+  }
+  function stagePoint(e) {
+    const r = cropStage.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(r.width, e.clientX - r.left)),
+      y: Math.max(0, Math.min(r.height, e.clientY - r.top)),
+    };
+  }
+  function paintCropSelection() {
+    if (!cropRect) return;
+    cropSelection.hidden = false;
+    cropSelection.style.left = cropRect.x + "px";
+    cropSelection.style.top = cropRect.y + "px";
+    cropSelection.style.width = cropRect.w + "px";
+    cropSelection.style.height = cropRect.h + "px";
+  }
+  function onCropMove(e) {
+    if (!cropStart) return;
+    const p = stagePoint(e);
+    cropRect = {
+      x: Math.min(cropStart.x, p.x), y: Math.min(cropStart.y, p.y),
+      w: Math.abs(p.x - cropStart.x), h: Math.abs(p.y - cropStart.y),
+    };
+    paintCropSelection();
+  }
+  function onCropUp() {
+    document.removeEventListener("mousemove", onCropMove);
+    cropStart = null;
+    if (cropRect && cropRect.w >= 8 && cropRect.h >= 8) {
+      cropConfirmBtn.disabled = false;
+    } else {
+      cropRect = null; cropConfirmBtn.disabled = true; resetCropSelection();
+    }
+  }
+  cropStage.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    cropStart = stagePoint(e);
+    cropRect = { x: cropStart.x, y: cropStart.y, w: 0, h: 0 };
+    paintCropSelection();
+    cropConfirmBtn.disabled = true;
+    document.addEventListener("mousemove", onCropMove);
+    document.addEventListener("mouseup", onCropUp, { once: true });
+  });
+
+  // 确认裁剪：选区映射回原图坐标 → canvas 裁剪 → File → 写入服装图
+  cropConfirmBtn.addEventListener("click", () => {
+    if (!cropRect) return;
+    const img = cropImage;
+    const scaleX = img.naturalWidth / img.clientWidth;
+    const scaleY = img.naturalHeight / img.clientHeight;
+    const sx = Math.max(0, Math.round(cropRect.x * scaleX));
+    const sy = Math.max(0, Math.round(cropRect.y * scaleY));
+    const sw = Math.max(1, Math.min(img.naturalWidth - sx, Math.round(cropRect.w * scaleX)));
+    const sh = Math.max(1, Math.min(img.naturalHeight - sy, Math.round(cropRect.h * scaleY)));
+    const canvas = document.createElement("canvas");
+    canvas.width = sw; canvas.height = sh;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        statusEl.className = "status error";
+        statusEl.textContent = "裁剪失败，请重试";
+        return;
+      }
+      const file = new File([blob], "screenshot_cloth.png", { type: blob.type });
+      applyClothFile(file, "（来自网页截图）");
+      closeCropModal();
+      statusEl.className = "status";
+      statusEl.textContent = "已截取并裁剪，作为服装图，可生成试穿效果";
+    }, "image/png");
+  });
+  cropModalClose.addEventListener("click", (e) => { e.stopPropagation(); closeCropModal(); });
+  cropCancelBtn.addEventListener("click", closeCropModal);
+  cropModal.addEventListener("click", (e) => { if (e.target === cropModal) closeCropModal(); });
 
   function updateGenerateBtn() {
     generateBtn.disabled = !(modelFile && clothFile);
@@ -332,6 +553,7 @@
 // 去掉内容下方的无用空白。内容变化（生成结果/状态文字/图片加载）时自动重报。
 // 放在外部 .js（popup.js）而非内联 <script>，因为 Manifest V3 禁止扩展页面的内联脚本。
 (() => {
+  let lastReportedH = 0;
   function reportHeight() {
     // 用 body 的高度度量真实内容高度：
     // documentElement 是根元素，其 clientHeight 等于 iframe 视口高度，
@@ -340,6 +562,10 @@
     const body = document.body;
     const h = body ? Math.max(body.scrollHeight, body.offsetHeight)
                    : document.documentElement.scrollHeight;
+    // 高度未变化则不发消息：ResizeObserver 已覆盖大多数布局变化，
+    // 轮询仅兜底，避免每秒向父窗口发送无效 postMessage。
+    if (h === lastReportedH) return;
+    lastReportedH = h;
     try { window.parent.postMessage({ source: "ootd-popup", height: h }, "*"); } catch (e) {}
   }
   if (window.ResizeObserver) {
@@ -349,5 +575,5 @@
   }
   reportHeight();
   window.addEventListener("load", reportHeight);
-  setInterval(reportHeight, 1000);   // 兜底：捕获漏检的布局变化
+  setInterval(reportHeight, 2000);   // 兜底：捕获漏检的布局变化（降频 + 仅变化时发消息）
 })();

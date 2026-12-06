@@ -45,6 +45,13 @@
         </label>
       </div>
 
+      <!-- 截图功能：截取当前购物网页，框选服装区域后作为服装图（不影响既有本地上传） -->
+      <div class="capture-row">
+        <button id="captureBtn" type="button" class="capture-btn" title="截取当前网页，框选服装作为服装图">
+          <span class="capture-icon">📷</span> 截取当前网页作为服装图
+        </button>
+      </div>
+
       <div class="controls">
         <div class="field">
           <label for="category">服装类别</label>
@@ -65,7 +72,7 @@
 
       <div class="controls">
         <div class="field">
-          <label for="steps">推理步数 <span id="stepsVal">25</span></label>
+          <label for="steps">推理步数 <span id="stepsVal">25</span> <button class="help-btn" type="button" data-help="steps" title="查看说明">?</button></label>
           <input
             type="range"
             id="steps"
@@ -76,7 +83,7 @@
           />
         </div>
         <div class="field">
-          <label for="scale">引导强度 <span id="scaleVal">1.5</span></label>
+          <label for="scale">引导强度 <span id="scaleVal">1.5</span> <button class="help-btn" type="button" data-help="scale" title="查看说明">?</button></label>
           <input
             type="range"
             id="scale"
@@ -114,6 +121,33 @@
         <a href="#" id="openOptions">设置</a>
       </footer>
     </div>
+
+    <!-- 参数说明弹窗：点击 ? 按钮打开，介绍推理步数 / 引导强度对试穿结果的影响 -->
+    <div class="help-modal" id="helpModal" hidden>
+      <div class="help-modal-card" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
+        <button class="help-modal-close" id="helpModalClose" type="button" aria-label="关闭">✕</button>
+        <h3 class="help-modal-title" id="helpModalTitle"></h3>
+        <div class="help-modal-body" id="helpModalBody"></div>
+      </div>
+    </div>
+
+    <!-- 截图裁剪弹窗：截图后框选服装区域，确认后写入服装图 -->
+    <div class="crop-modal" id="cropModal" hidden>
+      <div class="crop-modal-card" role="dialog" aria-modal="true" aria-labelledby="cropModalTitle">
+        <button class="crop-modal-close" id="cropModalClose" type="button" aria-label="关闭">✕</button>
+        <h3 class="crop-modal-title" id="cropModalTitle">框选服装区域</h3>
+        <p class="crop-modal-tip">在截图上按住鼠标拖拽，框出服装部分，确认后作为服装图。</p>
+        <div class="crop-stage" id="cropStage">
+          <img id="cropImage" alt="" />
+          <div class="crop-selection" id="cropSelection" hidden></div>
+        </div>
+        <div class="crop-actions">
+          <button id="cropCancelBtn" type="button" class="btn-link">取消</button>
+          <button id="cropConfirmBtn" type="button" class="btn-link primary" disabled>确认使用</button>
+        </div>
+      </div>
+    </div>
+
     <script src="popup.js"></script>
   </body>
 </html>

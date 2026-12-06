@@ -18,8 +18,11 @@
 """
 
 import os
-# 走国内镜像下载 rembg 的 u2net.onnx 模型（首次运行需要）
-os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+# 首次运行 rembg 会从 HuggingFace 下载 u2net.onnx（约 176MB）。
+# 不在此处硬编码镜像——避免海外/无镜像环境被迫走不可达的 hf-mirror.com 而下载失败。
+# 国内用户如需加速，请在启动前设置环境变量（一键启动脚本 start.ps1 已默认设置，且不覆盖外部配置）：
+#   PowerShell: $env:HF_ENDPOINT = "https://hf-mirror.com"
+#   cmd:        set HF_ENDPOINT=https://hf-mirror.com
 
 from pathlib import Path
 from PIL import Image

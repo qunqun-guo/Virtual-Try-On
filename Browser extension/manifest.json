@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "选中服装图片，一键调用本地 OOTDiffusion 生成虚拟试穿效果。",
 
-  "permissions": ["storage", "activeTab", "contextMenus", "scripting"],
+  "permissions": ["storage", "activeTab", "contextMenus", "scripting", "unlimitedStorage"],
   "host_permissions": ["<all_urls>"],
 
   "action": {
@@ -30,7 +30,7 @@
 
   "web_accessible_resources": [
     {
-      "resources": ["popup.html", "popup.js", "popup.css", "icons/*"],
+      "resources": ["popup.html", "popup.js", "popup.css", "icons/*", "ball-avatar.jpg"],
       "matches": ["<all_urls>"]
     }
   ]

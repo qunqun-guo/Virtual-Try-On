@@ -29,6 +29,20 @@ def load_rgb(path, size=None):
     return img
 
 
+def _find_img(directory, stem):
+    """在 directory 中按 stem 查找任意常见图像扩展名的文件，返回 Path 或 None。
+
+    用于兼容两种生成结果命名：batch_infer_viton 输出全名 .jpg，
+    eval_pipeline 输出 stem.png。统一按 stem 匹配避免空集。
+    """
+    d = Path(directory)
+    for ext in ('.jpg', '.jpeg', '.png', '.bmp'):
+        cand = d / f"{stem}{ext}"
+        if cand.exists():
+            return cand
+    return None
+
+
 def to_lpips_tensor(im, device):
     t = torch.from_numpy(np.array(im)).permute(2, 0, 1).float() / 127.5 - 1.0
     return t.unsqueeze(0).to(device)
@@ -95,9 +109,12 @@ def make_grid(pairs, gen, test_img, test_cloth, save_path, n=12):
         draw.text((pad + ci * (cw + pad) + cw // 2 - 70, 6), col, fill=(0, 0, 0))
     for ri, (m, g) in enumerate(sel):
         y = label_h + 6 + pad + ri * (ch + pad)
+        # 生成图按 stem 查找（兼容 .png 命名）；数据集 GT/cloth 仍用全名 m/g
+        gen_path = _find_img(gen, Path(m).stem)
         imgs = [load_rgb(test_img / m, (cw, ch)),
                 load_rgb(test_cloth / g, (cw, ch)),
-                load_rgb(gen / m, (cw, ch)),
+                load_rgb(gen_path, (cw, ch)) if gen_path is not None
+                else Image.new('RGB', (cw, ch), (200, 200, 200)),
                 load_rgb(test_img / m, (cw, ch))]
         for ci, im in enumerate(imgs):
             x = pad + ci * (cw + pad)
@@ -121,8 +138,11 @@ def main():
     test_cloth = data / 'test' / 'cloth'
 
     pairs_all = [l.split() for l in open(data / 'test_pairs.txt', encoding='utf-8') if l.strip()]
-    gen_files = set(p.name for p in gen.glob('*.jpg'))
-    eval_pairs = [(m, g) for (m, g) in pairs_all if m in gen_files]
+    # 同时支持 .jpg/.jpeg/.png，并按 stem（去扩展名）匹配：
+    # 兼容 eval_pipeline.py 输出的 stem.png（原逻辑只认 *.jpg 全名，会得到空集）
+    gen_stems = {p.stem for p in gen.iterdir()
+                 if p.is_file() and p.suffix.lower() in ('.jpg', '.jpeg', '.png')}
+    eval_pairs = [(m, g) for (m, g) in pairs_all if Path(m).stem in gen_stems]
     print(f'[INFO] evaluating {len(eval_pairs)} generated samples')
 
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -140,14 +160,22 @@ def main():
 
     ssim_vals, lpips_vals, clip_vals = [], [], []
     rows = []
-    for i, (m, g) in enumerate(eval_pairs):
+    processed = 0
+    for m, g in eval_pairs:
+        # 生成图按 stem 查找（兼容 .png / .jpg 命名）：
+        # eval_pipeline 输出 stem.png，batch_infer_viton 输出全名 .jpg。
+        # 找不到则跳过该样本并告警，避免单文件缺失导致整体崩溃（此前用 gen/m 全名会 FileNotFoundError）。
+        pred_path = _find_img(gen, Path(m).stem)
+        if pred_path is None:
+            print(f'  [skip] 未找到生成图，跳过: {Path(m).stem}  (gen dir: {gen})')
+            continue
         gt_full = load_rgb(test_img / m)
-        pred_full = load_rgb(gen / m)
+        pred_full = load_rgb(pred_path)
         # SSIM at native 768x1024
         s = ssim(np.array(gt_full), np.array(pred_full), channel_axis=2, data_range=255)
         # LPIPS / CLIP at 256
         gt256 = load_rgb(test_img / m, (256, 256))
-        pred256 = load_rgb(gen / m, (256, 256))
+        pred256 = load_rgb(pred_path, (256, 256))
         with torch.no_grad():
             d = lpips_fn(to_lpips_tensor(pred256, device), to_lpips_tensor(gt256, device)).item()
             feats = clip_model.get_image_features(
@@ -158,21 +186,24 @@ def main():
         rows.append({'model': m, 'cloth': g,
                      'ssim': round(float(s), 4), 'lpips': round(float(d), 4),
                      'clip': round(float(c), 4)})
-        if (i + 1) % 10 == 0 or i == 0:
-            print(f'  metric {i+1}/{len(eval_pairs)}: SSIM={s:.4f} LPIPS={d:.4f} CLIP={c:.4f}')
+        processed += 1
+        if processed % 10 == 0 or processed == 1:
+            print(f'  metric {processed}/{len(eval_pairs)}: SSIM={s:.4f} LPIPS={d:.4f} CLIP={c:.4f}')
 
     # ---------- FID ----------
     gt_ref = out / '_gt_ref'
     gt_ref.mkdir(exist_ok=True)
-    for m in sorted(gen_files):
-        src = test_img / m
-        if src.exists():
-            shutil.copy(src, gt_ref / m)
+    # 按 stem 在 test/image 中找配对 GT（兼容生成图为 stem.png 的情况），
+    # 保证 FID 的 GT 集与生成集一一配对、分布对等
+    for stem in sorted(gen_stems):
+        src = _find_img(test_img, stem)
+        if src is not None:
+            shutil.copy(src, gt_ref / f"{stem}{src.suffix}")
     fid_score, fid_method = compute_fid(gen, gt_ref, device)
 
     # ---------- summary ----------
     summary = {
-        'n_samples': len(eval_pairs),
+        'n_samples': len(ssim_vals),  # 实际成功计算的样本数（缺失生成图的样本已跳过）
         'fid_method': fid_method,
         'FID': round(float(fid_score), 4),
         'SSIM_mean': round(float(np.mean(ssim_vals)), 4),

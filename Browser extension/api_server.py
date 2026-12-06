@@ -258,6 +258,10 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
             return images[0]
         return images
     finally:
+        # 兜底释放 preprocessor 显存：正常路径已在上方 _free_preprocess_gpu() 释放过，
+        # 此处保证 openpose/parsing 抛异常或 get_mask_location 失败时也能搬回 CPU，
+        # 避免异常后几百 MB 显存被白占。函数内部有 None 守卫与 try/except，重复调用幂等。
+        _free_preprocess_gpu()
         release_gpu_lock(gpu_lock_h)
 
 

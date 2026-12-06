@@ -20,6 +20,10 @@ $logOut     = Join-Path $scriptDir "backend.log"                  # 后端标准
 $logErr     = Join-Path $scriptDir "backend.err.log"              # 后端错误日志（崩溃排查看这里）
 $pidFile    = Join-Path $scriptDir "backend.pid"                  # 后端 PID（便于停止/排查）
 
+# 国内镜像：首次运行 rembg 需从 HuggingFace 下载 u2net.onnx，默认走镜像避免国内直连失败。
+# 仅当用户未在外部设置 HF_ENDPOINT 时才填入，绝不覆盖外部配置（海外用户可预先设为官方/留空）。
+if (-not $env:HF_ENDPOINT) { $env:HF_ENDPOINT = "https://hf-mirror.com" }
+
 function Step($m){ Write-Host "==> $m" -ForegroundColor Cyan }
 function Ok($m)  { Write-Host "    [OK] $m" -ForegroundColor Green }
 function Warn($m){ Write-Host "    [!]  $m" -ForegroundColor Yellow }

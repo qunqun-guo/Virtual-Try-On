@@ -20,7 +20,7 @@
   const CONTENT_PAD = 6;        // iframe 贴合内容时额外留的底部余量，避免内容贴边
   const DRAG_THRESHOLD = 5;     // 拖动阈值（px），小于则视为点击，避免误触
   const STORAGE_KEY = "ootd_float_panel_pos";
-  const BALL_SIZE = 44;         // 缩小后小球直径
+  const BALL_SIZE = 52;         // 缩小后小球直径
   const BALL_EDGE_GAP = 16;     // 小球距视口左右边缘的吸附距离
   const BALL_KEY = "ootd_float_ball_pos";
 
@@ -101,16 +101,44 @@
         .fp-min:hover { background: #6d5dfc; color: #fff; }
         .fp-ball {
           position: fixed; left: 0; top: 0;
-          width: 44px; height: 44px; border-radius: 50%;
-          background: linear-gradient(135deg, #7c6cff, #5a4be0);
-          box-shadow: 0 6px 20px rgba(90,75,224,.5), inset 0 1px 0 rgba(255,255,255,.3);
+          width: ${BALL_SIZE}px; height: ${BALL_SIZE}px; border-radius: 50%;
+          /* 新拟物底座：与全局基底同色 #e0e5ec，层次只由双阴影承担 */
+          background: #e0e5ec;
+          box-shadow: 7px 7px 16px #b8bcc2, -7px -7px 16px #ffffff;
           display: none; align-items: center; justify-content: center;
-          color: #fff; font-size: 20px; cursor: pointer;
-          user-select: none; opacity: 0;
-          transition: transform .22s cubic-bezier(.2,.8,.2,1), opacity .22s ease;
+          cursor: pointer; user-select: none; opacity: 0;
+          touch-action: none;          /* 触摸拖拽时不触发页面滚动 */
+          will-change: transform;      /* 提示合成层，拖动更丝滑 */
+          transition: transform .25s cubic-bezier(.2,.8,.2,1), opacity .25s ease,
+                      box-shadow .25s ease, left .3s cubic-bezier(.2,.8,.2,1),
+                      top .3s cubic-bezier(.2,.8,.2,1);
         }
         .fp-ball.visible { display: flex; opacity: 1; }
-        .fp-ball:hover { transform: scale(1.12); }
+        /* 小球内的头像：圆形裁切，外圈留 5px 基底环，blurple 细环勾边 */
+        .fp-ball img {
+          width: calc(100% - 10px); height: calc(100% - 10px);
+          border-radius: 50%; object-fit: cover; display: block;
+          box-shadow: inset 0 0 0 1.5px rgba(109,93,252,.45), 0 3px 8px rgba(60,70,90,.18);
+          pointer-events: none; -webkit-user-drag: none;
+        }
+        .fp-ball.visible:hover {
+          transform: scale(1.08);
+          /* hover：阴影减半 + blurple 光晕环，提示可点击 */
+          box-shadow: 5px 5px 12px #b8bcc2, -5px -5px 12px #ffffff, 0 0 0 4px rgba(109,93,252,.22);
+        }
+        .fp-ball:active {
+          transform: scale(0.96);
+          /* 按下：凸起翻成凹陷（inset 阴影对），与新拟物按钮一致 */
+          box-shadow: inset 5px 5px 10px #b8bcc2, inset -5px -5px 10px #ffffff;
+        }
+        /* 拖拽中：禁用过渡保证零延迟跟手，放大+浮起阴影强化"抓取"反馈 */
+        .fp-ball.dragging {
+          transition: none;
+          cursor: grabbing;
+          z-index: 2147483647;
+          box-shadow: 9px 9px 22px rgba(60,70,90,.28), -6px -6px 16px #ffffff,
+                      0 0 0 5px rgba(109,93,252,.18);
+        }
         .fp-wrap {
           transition: transform .25s cubic-bezier(.2,.8,.2,1), opacity .25s ease;
           transform-origin: top right;
@@ -133,7 +161,7 @@
         </div>
         <iframe src="${chrome.runtime.getURL("popup.html")}" allow="clipboard-read; clipboard-write"></iframe>
       </div>
-      <div class="fp-ball" title="点击展开面板">🎽</div>
+      <div class="fp-ball" title="点击展开面板"><img src="${chrome.runtime.getURL("ball-avatar.jpg")}" alt="虚拟试穿" draggable="false"></div>
     `;
 
     document.body.appendChild(host);
@@ -158,8 +186,15 @@
       if (!window.__ootd_floating_panel__) return;
       if (e.source !== iframeEl.contentWindow) return;            // 只接受本面板 iframe 的消息
       const d = e.data;
-      if (d && d.source === "ootd-popup" && typeof d.height === "number") {
+      if (!d || d.source !== "ootd-popup") return;
+      if (typeof d.height === "number") {
         applyContentHeight(d.height);
+      }
+      // 截图功能：截图前隐藏整个浮动面板（避免把面板本身截进图里），截完再恢复
+      if (d.action === "hide-panel") {
+        host.style.setProperty("display", "none", "important");
+      } else if (d.action === "show-panel") {
+        host.style.display = "";
       }
     });
 
@@ -173,6 +208,16 @@
     // ---------- 缩小为小球 / 点击小球展开 ----------
     const minBtn = shadow.querySelector(".fp-min");
     const ball = shadow.querySelector(".fp-ball");
+    // 头像加载失败兜底：若扩展未重载导致资源不可达，回退显示 emoji，避免空白破图
+    const ballImg = ball.querySelector("img");
+    if (ballImg) {
+      ballImg.addEventListener("error", () => {
+        ballImg.remove();
+        ball.textContent = "🎽";
+        ball.style.color = "#6d5dfc";
+        ball.style.fontSize = "22px";
+      });
+    }
     let minimized = false;
     let ballX = window.innerWidth - BALL_SIZE - BALL_EDGE_GAP;
     let ballY = Math.max(0, window.innerHeight / 2 - BALL_SIZE / 2);
@@ -218,13 +263,17 @@
     host.__isMinimized = () => minimized;
     host.__restore = restore;
 
-    // 小球拖动：Pointer Events，松手后吸附到最近的左右边缘
+    // 小球拖动：Pointer Events + transform 平滑跟手，松手吸附带过渡动画
     let bStartX = 0, bStartY = 0, bOrigX = 0, bOrigY = 0;
+    let bCurX = 0, bCurY = 0;                 // 拖动中实时位置（已 clamp）
+    const BALL_GRAB_SCALE = 1.1;              // 抓取时放大，强化手感
     ball.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       bStartX = e.clientX; bStartY = e.clientY;
+      // 用当前渲染坐标（rect）作起点，避免 left/top 含非数值导致首次跳变
       const rect = ball.getBoundingClientRect();
       bOrigX = rect.left; bOrigY = rect.top;
+      bCurX = bOrigX; bCurY = bOrigY;
       ballDragging = false; ballMoved = false;
       try { ball.setPointerCapture(e.pointerId); } catch (_) {}
       e.preventDefault();
@@ -233,17 +282,38 @@
       try { if (!ball.hasPointerCapture(e.pointerId)) return; } catch (_) { return; }
       const dx = e.clientX - bStartX, dy = e.clientY - bStartY;
       if (!ballMoved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
-      ballMoved = true; ballDragging = true;
-      ballX = clamp(bOrigX + dx, 0, Math.max(0, window.innerWidth - BALL_SIZE));
-      ballY = clamp(bOrigY + dy, 0, Math.max(0, window.innerHeight - BALL_SIZE));
-      ball.style.left = ballX + "px";
-      ball.style.top = ballY + "px";
+      if (!ballMoved) {
+        // 首次越过阈值：进入拖动态，禁用过渡保证零延迟跟手，禁止页面选中文本
+        ballMoved = true; ballDragging = true;
+        ball.classList.add("dragging");
+        try { document.body.style.userSelect = "none"; } catch (_) {}
+      }
+      // 绝对坐标 = 起点 + 偏移，避免 delta 累积误差与丢帧抖动
+      const maxX = Math.max(0, window.innerWidth - BALL_SIZE);
+      const maxY = Math.max(0, window.innerHeight - BALL_SIZE);
+      bCurX = clamp(bOrigX + dx, 0, maxX);
+      bCurY = clamp(bOrigY + dy, 0, maxY);
+      // 用 transform 位移（GPU 合成层，不触发回流，跟手丝滑），left/top 保持不动
+      ball.style.transform =
+        `translate(${bCurX - bOrigX}px, ${bCurY - bOrigY}px) scale(${BALL_GRAB_SCALE})`;
     });
     function endBallDrag(e) {
       try { if (ball.hasPointerCapture(e.pointerId)) ball.releasePointerCapture(e.pointerId); } catch (_) {}
+      try { document.body.style.userSelect = ""; } catch (_) {}
+      ball.classList.remove("dragging");
       if (ballDragging) {
-        ballX = snapBallX(ballX);
-        ball.style.left = ballX + "px";
+        // 1) 把 transform 位移固化进 left/top：先关过渡，瞬间写入并清 transform（缩放归位）
+        ball.style.transition = "none";
+        ball.style.left = bCurX + "px";
+        ball.style.top = bCurY + "px";
+        ball.style.transform = "";
+        ballX = bCurX; ballY = bCurY;
+        void ball.offsetWidth;   // 强制回流，确保"无过渡写入"生效后再开启吸附动画
+        // 2) 恢复过渡，吸附到最近的左右边缘（平滑动画）
+        ball.style.transition = "";
+        const snapX = snapBallX(bCurX);
+        ball.style.left = snapX + "px";
+        ballX = snapX;
         chrome.storage.local.set({ [BALL_KEY]: { x: ballX, y: ballY } }).catch(() => {});
       }
       ballDragging = false;

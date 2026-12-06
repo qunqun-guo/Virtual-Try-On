@@ -341,3 +341,138 @@ body {
   width: 17px; height: 17px; accent-color: var(--color-blurple);
   cursor: pointer; flex-shrink: 0;
 }
+
+/* ===== 参数说明 ? 按钮：与数值徽章同行的圆形凸起小钮 ===== */
+.help-btn {
+  width: 18px; height: 18px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; margin-left: 6px;
+  background: var(--color-base); border: none; border-radius: 50%;
+  font-family: var(--font-sans); font-size: 11px; font-weight: 700; line-height: 1;
+  color: var(--color-blurple); cursor: pointer;
+  box-shadow: var(--neu-raised-sm);
+  vertical-align: middle;
+  transition: box-shadow .2s ease-out, transform .2s ease-out;
+}
+.help-btn:hover { box-shadow: var(--neu-hover); transform: translateY(-1px); }
+.help-btn:active { box-shadow: var(--neu-pressed); transform: translateY(0); }
+
+/* ===== 参数说明弹窗：居中遮罩 + 凸起卡片 ===== */
+.help-modal {
+  position: fixed; inset: 0; z-index: 100;
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+  background: rgba(60, 66, 78, .42);
+  backdrop-filter: blur(2px);
+  animation: help-fade .2s ease-out both;
+}
+.help-modal[hidden] { display: none; }
+@keyframes help-fade { from { opacity: 0; } to { opacity: 1; } }
+.help-modal-card {
+  position: relative;
+  width: 100%; max-width: 320px;
+  background: var(--color-base);
+  border-radius: var(--radius-card);
+  padding: 22px 20px 18px;
+  box-shadow: var(--neu-raised);
+  animation: help-pop .28s cubic-bezier(.2,.8,.2,1) both;
+}
+@keyframes help-pop {
+  from { opacity: 0; transform: translateY(10px) scale(.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.help-modal-close {
+  position: absolute; top: 12px; right: 12px;
+  width: 24px; height: 24px;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0; border: none; border-radius: 50%;
+  background: var(--color-base); color: var(--text-2);
+  font-size: 12px; cursor: pointer;
+  box-shadow: var(--neu-raised-sm);
+  transition: box-shadow .2s ease-out, color .2s;
+}
+.help-modal-close:hover { color: var(--color-coral); box-shadow: var(--neu-hover); }
+.help-modal-close:active { box-shadow: var(--neu-pressed); }
+.help-modal-title {
+  font-size: 15px; font-weight: 600; color: var(--color-blurple);
+  letter-spacing: .01em; margin-bottom: 10px; padding-right: 24px;
+}
+.help-modal-body { font-size: 12.5px; color: var(--text); line-height: 1.75; }
+.help-modal-body p { margin-bottom: 8px; }
+.help-modal-body ul { margin: 4px 0 10px 4px; padding-left: 18px; }
+.help-modal-body li { margin-bottom: 6px; color: var(--text-2); }
+.help-modal-body li strong { color: var(--text); font-weight: 600; }
+.help-range { font-size: 11.5px; color: var(--text-3); margin-top: 6px; }
+.help-range strong { color: var(--color-blurple); }
+
+/* ===== 截图功能按钮 ===== */
+.capture-row { display: flex; justify-content: center; margin: 2px 0 14px; }
+.capture-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 14px;
+  background: var(--color-base); border: none; border-radius: 14px;
+  font-family: var(--font-sans); font-size: 12px; font-weight: 600;
+  color: var(--color-blurple); cursor: pointer;
+  box-shadow: var(--neu-raised);
+  transition: box-shadow .2s ease-out, transform .2s ease-out;
+}
+.capture-btn:hover { box-shadow: var(--neu-hover); transform: translateY(-1px); }
+.capture-btn:active { box-shadow: var(--neu-pressed); transform: translateY(0); }
+.capture-btn:disabled { opacity: .55; cursor: not-allowed; transform: none; box-shadow: var(--neu-raised-sm); }
+.capture-icon { font-size: 13px; line-height: 1; }
+
+/* ===== 截图裁剪弹窗 ===== */
+.crop-modal {
+  position: fixed; inset: 0; z-index: 100;
+  display: flex; align-items: center; justify-content: center;
+  padding: 14px;
+  background: rgba(60, 66, 78, .5);
+  backdrop-filter: blur(3px);
+  animation: help-fade .2s ease-out both;
+}
+.crop-modal[hidden] { display: none; }
+.crop-modal-card {
+  position: relative;
+  width: 100%; max-width: 340px;
+  background: var(--color-base);
+  border-radius: var(--radius-card);
+  padding: 18px 16px 14px;
+  box-shadow: var(--neu-raised);
+  animation: help-pop .28s cubic-bezier(.2,.8,.2,1) both;
+}
+.crop-modal-close {
+  position: absolute; top: 10px; right: 10px;
+  width: 24px; height: 24px;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0; border: none; border-radius: 50%;
+  background: var(--color-base); color: var(--text-2);
+  font-size: 12px; cursor: pointer;
+  box-shadow: var(--neu-raised-sm);
+  transition: box-shadow .2s ease-out, color .2s;
+}
+.crop-modal-close:hover { color: var(--color-coral); box-shadow: var(--neu-hover); }
+.crop-modal-title { font-size: 14px; font-weight: 600; color: var(--color-blurple); margin-bottom: 4px; padding-right: 22px; }
+.crop-modal-tip { font-size: 11.5px; color: var(--text-3); margin-bottom: 10px; line-height: 1.5; }
+.crop-stage {
+  position: relative;
+  width: 100%;
+  background: #d6dbe3;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: var(--neu-recessed-sm);
+  user-select: none;
+  cursor: crosshair;
+  line-height: 0;
+}
+.crop-stage img { display: block; width: 100%; height: auto; pointer-events: none; }
+.crop-selection {
+  position: absolute;
+  border: 2px solid var(--color-blurple);
+  background: rgba(109, 93, 252, .12);
+  box-shadow: 0 0 0 9999px rgba(60, 66, 78, .35);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.crop-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }
+.crop-actions .btn-link.primary { color: var(--color-blurple); font-weight: 700; }
+.crop-actions .btn-link.primary:disabled { opacity: .4; cursor: not-allowed; }

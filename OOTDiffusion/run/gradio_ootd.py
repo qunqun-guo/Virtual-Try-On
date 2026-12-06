@@ -26,9 +26,21 @@ from gpu_lock import acquire_gpu_lock, release_gpu_lock
 
 # Single-GPU setup: lazily load HD/DC models and free the other before switching,
 # since both full model sets exceed 8GB VRAM together.
-openpose_model = OpenPose(0)
-parsing_model = Parsing(0)
+# 预处理模型同样懒加载：启动时不立即创建，首次推理才加载，避免 Gradio 空闲时持续占显存
+# （与 api_server.py 懒加载策略一致；两服务同开时 Gradio 不再空载占卡）。
+openpose_model = None
+parsing_model = None
 _ootd_models = {}
+
+
+def _get_preprocess_models():
+    """首次推理时懒加载 OpenPose / Parsing，之后复用同一实例。"""
+    global openpose_model, parsing_model
+    if openpose_model is None:
+        openpose_model = OpenPose(0)
+    if parsing_model is None:
+        parsing_model = Parsing(0)
+    return openpose_model, parsing_model
 
 
 def _release_ootd_model(model_type):
@@ -105,6 +117,7 @@ def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed, auto_p
     if gpu_lock_h is None:
         raise gr.Error("GPU 正被其他进程占用（如浏览器插件正在推理），请稍后再试")
     try:
+        _get_preprocess_models()
         _load_preprocess_gpu()
         ootd_model_hd = get_ootd_model(model_type)
 
@@ -157,6 +170,7 @@ def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, se
     if gpu_lock_h is None:
         raise gr.Error("GPU 正被其他进程占用（如浏览器插件正在推理），请稍后再试")
     try:
+        _get_preprocess_models()
         _load_preprocess_gpu()
         ootd_model_dc = get_ootd_model('dc')
 
@@ -253,4 +267,6 @@ with block:
 # share=False serves frontend assets (CSS/JS) from the local gradio package
 # (./assets/...) instead of the remote S3 CDN. The S3 CDN triggers the
 # browser's ORB (Opaque Response Blocking) and breaks page styling.
-block.launch(server_name='0.0.0.0', server_port=7860, share=False, inbrowser=False)
+# 仅监听本机回环地址，避免无认证的 Gradio 服务暴露到局域网被他人触发 GPU 推理。
+# 如需远程访问，请自行加 auth 或改用 SSH 端口转发，不要直接改回 0.0.0.0。
+block.launch(server_name='127.0.0.1', server_port=7860, share=False, inbrowser=False)
