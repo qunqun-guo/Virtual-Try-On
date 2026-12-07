@@ -26,7 +26,11 @@ POST /api/tryon     虚拟试穿（multipart/form-data）
     image_scale     : float 引导强度（默认 1.5，与 Gradio 端一致）
     auto_preprocess : bool  是否对服装图做去背景/去水印预处理（默认 true）
     seed            : int   随机种子（默认 -1）
-返回: {"image": "<base64 PNG>", "elapsed": 秒数, "category":..., "model_type":...}
+    candidate_count : int   多种子候选数，>1 时按服装保留度选优（默认 1，耗时线性增加）
+    注：身份/背景保持 + 边界羽化、手部区域保持均为【始终开启】，不提供关闭开关，
+        确保每张图自动获得一致的观感优化。
+返回: {"image": "<base64 PNG>", "elapsed":..., "category":..., "model_type":...,
+       "postprocess":true, "preserve_hands":true, "candidate_count":..., "best_score":..., "scores":...}
 """
 
 import io
@@ -62,6 +66,7 @@ from preprocess.humanparsing.run_parsing import Parsing # noqa: E402
 from ootd.inference_ootd_hd import OOTDiffusionHD       # noqa: E402
 from ootd.inference_ootd_dc import OOTDiffusionDC       # noqa: E402
 from gpu_lock import acquire_gpu_lock, release_gpu_lock  # noqa: E402
+from postprocess import preserve_identity, select_best, exclude_hand_regions  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # 模型加载策略（与 gradio_ootd.py 保持一致）：
@@ -90,6 +95,10 @@ _ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg",
 N_STEPS_MIN, N_STEPS_MAX = 1, 100
 IMAGE_SCALE_MIN, IMAGE_SCALE_MAX = 0.0, 10.0
 SEED_MIN = -1
+CANDIDATE_MIN, CANDIDATE_MAX = 1, 8   # 多种子候选数（>1 时按服装保留度选优，耗时线性增加）
+# 后处理：mask 膨胀/羽化参数，控制"原图贴回"与"生成服装"的边界过渡
+POSTPROCESS_DILATE = 0   # 膨胀像素，>0 会扩大生成区覆盖（避免边缘原衣缝隙）
+POSTPROCESS_FEATHER = 6  # 羽化 sigma，软化拼接痕
 
 
 class GPUBusyError(RuntimeError):
@@ -211,14 +220,29 @@ def _validate_decoded_image(img, name):
         raise HTTPException(400, f"{name} 疑似空白/纯色图，无法识别内容，请重新上传")
 
 
+def _derive_seeds(seed, count):
+    """为多种子采样生成候选种子列表。seed=-1 时随机；否则用递增种子保证可复现。"""
+    import random as _random
+    count = max(1, int(count))
+    if count == 1:
+        return [seed]
+    if seed == -1:
+        rng = _random.Random()
+        return [rng.randint(0, 2 ** 31 - 1) for _ in range(count)]
+    return [seed + i for i in range(count)]
+
+
 def run_tryon(model_img, garm_img, category, model_type="dc",
-              n_steps=25, image_scale=1.5, seed=-1, auto_preprocess=True):
+              n_steps=25, image_scale=1.5, seed=-1, auto_preprocess=True,
+              candidate_count=1):
     """
-    执行一次虚拟试穿推理。
-    :param model_img: PIL.Image 模特图
-    :param garm_img:  PIL.Image 服装图
-    :param auto_preprocess: 是否对服装图做去背景/去水印预处理（默认开启）
-    :return: PIL.Image 第一张结果图
+    执行一次虚拟试穿推理（后处理优化始终开启）。
+
+    始终执行（无开关、不可关闭）：
+      ① 手部区域保持：推理前用腕关键点沿前臂方向挖掉手掌重绘区，避免模型重绘导致手部变形；
+      ② 身份/背景保持 + mask 边界羽化：mask 外贴回原图像素（脸/四肢/背景不变形）。
+    :param candidate_count: 多种子候选数，>1 时生成多张并选服装保留最好的一张（默认 1）
+    :return: (PIL.Image 结果图, dict 元数据)
     """
     # 跨进程互斥：防止与 Gradio 等其他进程同时占用 GPU 导致 OOM
     gpu_lock_h = acquire_gpu_lock(LOCK_WAIT_TIMEOUT)
@@ -240,23 +264,55 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
                 model_type, category_dict_utils[cat_idx], model_parse, keypoints
             )
             mask = mask.resize((768, 1024), Image.NEAREST)
-            mask_gray = mask_gray.resize((768, 1024), Image.NEAREST)
+            # 手部保持（始终开启）：用腕关键点沿前臂方向定向挖掉手掌重绘区，
+            # 避免扩散模型重绘导致手部变形。parsing 常把手误判进重绘区把手画坏，
+            # 用关键点定位更可靠；椭圆只挖手掌、不侵吞袖子/躯干。
+            mask = exclude_hand_regions(mask, keypoints)
+            # mask_gray 与最终 mask 保持一致（127 灰阶 = 重绘区填充）
+            mask_gray = Image.eval(mask, lambda v: v // 2)
             masked_vton_img = Image.composite(mask_gray, vton, mask)
-            images = ootd_model(
-                model_type=model_type,
-                category=category_dict[cat_idx],
-                image_garm=garm,
-                image_vton=masked_vton_img,
-                mask=mask,
-                image_ori=vton,
-                num_samples=1,
-                num_steps=n_steps,
-                image_scale=image_scale,
-                seed=seed,
+
+            # 多种子候选：预处理只做一次，仅种子不同，按服装颜色保留度选优
+            seeds = _derive_seeds(seed, candidate_count)
+            results = []
+            for sd in seeds:
+                images = ootd_model(
+                    model_type=model_type,
+                    category=category_dict[cat_idx],
+                    image_garm=garm,
+                    image_vton=masked_vton_img,
+                    mask=mask,
+                    image_ori=vton,
+                    num_samples=1,
+                    num_steps=n_steps,
+                    image_scale=image_scale,
+                    seed=sd,
+                )
+                results.append(images[0] if isinstance(images, (list, tuple)) else images)
+
+            best_score = None
+            scores = None
+            if len(results) > 1:
+                best_idx, best_score, scores = select_best(results, garm)
+                best = results[best_idx]
+            else:
+                best = results[0]
+
+            # 身份/背景保持（始终开启）：mask 外贴回原图像素（脸/四肢/背景不变形），边界羽化
+            best = preserve_identity(
+                vton, best, mask,
+                dilate=POSTPROCESS_DILATE, feather=POSTPROCESS_FEATHER,
             )
-        if isinstance(images, (list, tuple)):
-            return images[0]
-        return images
+
+        meta = {
+            "postprocess": True,
+            "candidate_count": len(seeds),
+            "preserve_hands": True,
+            "seed_used": seeds[0] if len(seeds) == 1 else None,
+            "best_score": round(best_score, 4) if best_score is not None else None,
+            "scores": [round(s, 4) for s in scores] if scores else None,
+        }
+        return best, meta
     finally:
         # 兜底释放 preprocessor 显存：正常路径已在上方 _free_preprocess_gpu() 释放过，
         # 此处保证 openpose/parsing 抛异常或 get_mask_location 失败时也能搬回 CPU，
@@ -311,6 +367,7 @@ def tryon(
     image_scale: float = Form(1.5),
     auto_preprocess: bool = Form(True),
     seed: int = Form(-1),
+    candidate_count: int = Form(1),
 ):
     # 请求体大小硬限制：Content-Length 超限时直接 413（防 DoS）。
     # 即使 body 先被 Starlette 暂存到磁盘临时文件，也不会再读入应用内存；
@@ -330,6 +387,9 @@ def tryon(
             400, f"image_scale 必须在 {IMAGE_SCALE_MIN}-{IMAGE_SCALE_MAX} 之间（收到 {image_scale}）")
     if seed < SEED_MIN:
         raise HTTPException(400, f"seed 不能小于 {SEED_MIN}（收到 {seed}）")
+    if not (CANDIDATE_MIN <= candidate_count <= CANDIDATE_MAX):
+        raise HTTPException(
+            400, f"candidate_count 必须在 {CANDIDATE_MIN}-{CANDIDATE_MAX} 之间（收到 {candidate_count}）")
 
     # 上传校验 + 空图校验放在推理锁之前：坏请求不应阻塞真实推理的 GPU 锁
     try:
@@ -349,8 +409,9 @@ def tryon(
     try:
         t0 = time.time()
         try:
-            result = run_tryon(model_img, garm_img, category, model_type,
-                               n_steps, image_scale, seed, auto_preprocess)
+            result, meta = run_tryon(model_img, garm_img, category, model_type,
+                                     n_steps, image_scale, seed, auto_preprocess,
+                                     candidate_count)
         except GPUBusyError as e:
             raise HTTPException(429, str(e))
         except ValueError as e:
@@ -367,6 +428,11 @@ def tryon(
             "elapsed": round(time.time() - t0, 1),
             "category": category,
             "model_type": model_type,
+            "postprocess": meta["postprocess"],
+            "candidate_count": meta["candidate_count"],
+            "preserve_hands": meta["preserve_hands"],
+            "best_score": meta["best_score"],
+            "scores": meta["scores"],
         }
     finally:
         _infer_lock.release()
