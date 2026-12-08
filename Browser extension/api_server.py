@@ -21,16 +21,25 @@ POST /api/tryon     虚拟试穿（multipart/form-data）
     model_image : 模特图（必填）
     cloth_image : 服装图（必填）
     category    : Upper-body | Lower-body | Dress （默认 Upper-body）
-    model_type  : dc | hd （默认 dc，dc 支持全部三种类别）
+    model_type  : auto | hd | dc （默认 auto：上装用 hd，其余用 dc）
+    garment_type: auto | short_jacket | shirt | long_coat | dress | bottom
+                  选择模板时自动套用类别、模型、遮盖范围、衣长、步数、引导强度与候选数；
+                  显式传入的 n_steps/image_scale/candidate_count/hem_ratio/coverage 优先。
+    coverage        : auto | upper | thigh | full | lower
+                      auto=按模板/类别推导；upper=只覆盖上半身（下摆参考髋）；
+                      thigh=长外套覆盖大腿（下摆参考膝）；full=连衣裙全身；lower=下装
     n_steps         : int   推理步数（默认 25，与 Gradio 端一致）
     image_scale     : float 引导强度（默认 1.5，与 Gradio 端一致）
     auto_preprocess : bool  是否对服装图做去背景/去水印预处理（默认 true）
     seed            : int   随机种子（默认 -1）
     candidate_count : int   多种子候选数，>1 时按服装保留度选优（默认 1，耗时线性增加）
+    hem_ratio       : float | null 衣长比例（0.45-0.95）；upper 参考肩→髋，thigh 参考肩→膝
     注：身份/背景保持 + 边界羽化、手部区域保持均为【始终开启】，不提供关闭开关，
         确保每张图自动获得一致的观感优化。
 返回: {"image": "<base64 PNG>", "elapsed":..., "category":..., "model_type":...,
-       "postprocess":true, "preserve_hands":true, "candidate_count":..., "best_score":..., "scores":...}
+       "garment_type":..., "coverage":..., "postprocess":true, "preserve_hands":true,
+       "candidate_count":..., "best_score":..., "scores":..., "hem_ratio":...,
+       "hem_ratio_source":"auto|manual"}
 """
 
 import io
@@ -40,7 +49,10 @@ import time
 import base64
 import traceback
 import warnings
+
+import numpy as np
 from pathlib import Path
+from typing import Optional
 
 # pydantic v2 会对 "model_*" 字段名发出保护命名空间警告；这里参数名合法且不影响功能，屏蔽之
 warnings.filterwarnings("ignore", message=r"Field .* has conflict with protected namespace")
@@ -60,13 +72,20 @@ from PIL import Image                                   # noqa: E402
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware      # noqa: E402
 
-from utils_ootd import get_mask_location                # noqa: E402
+from utils_ootd import get_mask_location, get_long_coat_pose  # noqa: E402
+from utils_ootd import (COVERAGE_FULL, COVERAGE_LOWER, COVERAGE_THIGH,
+                        COVERAGE_UPPER, VALID_COVERAGES,
+                        UPPER_FULL_COVERAGE)  # noqa: E402
 from preprocess.openpose.run_openpose import OpenPose   # noqa: E402
 from preprocess.humanparsing.run_parsing import Parsing # noqa: E402
 from ootd.inference_ootd_hd import OOTDiffusionHD       # noqa: E402
 from ootd.inference_ootd_dc import OOTDiffusionDC       # noqa: E402
 from gpu_lock import acquire_gpu_lock, release_gpu_lock  # noqa: E402
-from postprocess import preserve_identity, select_best, exclude_hand_regions  # noqa: E402
+from postprocess import (select_best, exclude_hand_regions,
+                         exclude_parse_regions, expand_mask_by_color,
+                         clip_mask_to_human,
+                         repaint_sleeves, finalize_result,
+                         extend_coat_hem, assess_quality)  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # 模型加载策略（与 gradio_ootd.py 保持一致）：
@@ -96,9 +115,12 @@ N_STEPS_MIN, N_STEPS_MAX = 1, 100
 IMAGE_SCALE_MIN, IMAGE_SCALE_MAX = 0.0, 10.0
 SEED_MIN = -1
 CANDIDATE_MIN, CANDIDATE_MAX = 1, 8   # 多种子候选数（>1 时按服装保留度选优，耗时线性增加）
+# 上装下摆位置（肩→髋比例）：默认 0.72，短外套调低、长款调高；非上装类别忽略
+HEM_RATIO_MIN, HEM_RATIO_MAX = 0.45, 0.95
+HEM_RATIO_DEFAULT = 0.72
 # 后处理：mask 膨胀/羽化参数，控制"原图贴回"与"生成服装"的边界过渡
 POSTPROCESS_DILATE = 0   # 膨胀像素，>0 会扩大生成区覆盖（避免边缘原衣缝隙）
-POSTPROCESS_FEATHER = 6  # 羽化 sigma，软化拼接痕
+POSTPROCESS_FEATHER = 6  # 基准羽化 sigma；下摆自动更硬、侧边更软（分区羽化）
 
 
 class GPUBusyError(RuntimeError):
@@ -183,7 +205,9 @@ def _prepare_garm(garm_img, auto_preprocess):
             img = preprocess_garment_image(img)
         except Exception as e:
             print(f"[warn] 服装图预处理失败，使用原图: {e}")
-    return img.convert("RGB").resize((768, 1024))
+    # 统一等比 letterbox 到 768x1024，避免直接 resize 拉伸服装比例
+    from preprocess_garment import fit_to_canvas
+    return fit_to_canvas(img)
 
 
 def _read_image_bytes(upload, name):
@@ -234,7 +258,7 @@ def _derive_seeds(seed, count):
 
 def run_tryon(model_img, garm_img, category, model_type="dc",
               n_steps=25, image_scale=1.5, seed=-1, auto_preprocess=True,
-              candidate_count=1):
+              candidate_count=1, hem_ratio=None, coverage=COVERAGE_UPPER):
     """
     执行一次虚拟试穿推理（后处理优化始终开启）。
 
@@ -252,57 +276,147 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
         cat_idx = _CATEGORY_MAP.get(category, 0)
         _ensure_preprocess_loaded()
         _load_preprocess_gpu()
-        ootd_model = get_ootd_model(model_type)
         with torch.no_grad():
             garm = _prepare_garm(garm_img, auto_preprocess)
+            if hem_ratio is None:
+                # 自动模式：按服装前景宽高比估计衣长；长外套使用肩→膝标尺
+                from preprocess_garment import estimate_hem_ratio
+                hem_ratio = (estimate_hem_ratio(garm, coverage=coverage)
+                             if category == "Upper-body" else HEM_RATIO_DEFAULT)
+                hem_ratio_source = "auto"
+            else:
+                hem_ratio = float(hem_ratio)
+                hem_ratio_source = "manual"
             vton = model_img.convert("RGB").resize((768, 1024))
             keypoints = openpose_model(vton.resize((384, 512)))
             model_parse, _ = parsing_model(vton.resize((384, 512)))
             _free_preprocess_gpu()
+            # 长款输入校验：膝盖必须真实可见，否则"肩→膝"衣长标尺会落空，
+            # 长风衣会被静默生成为短外套。校验在生成前完成，坏输入直接 400。
+            long_pose = None
+            if coverage == COVERAGE_THIGH:
+                long_pose = get_long_coat_pose(keypoints)
+                if not long_pose["ok"]:
+                    raise ValueError(
+                        f"长款需要包含膝盖的全身照：{long_pose['reason']}。"
+                        f"请更换照片，或改选常规上装/短外套模板。")
+            # 首轮只生成到髋部，第二轮再向下延伸；长款用肩→髋比例作为首轮下摆。
+            mask_hem = long_pose["hip_ratio"] if long_pose else hem_ratio
             # get_mask_location 内含关键点边界校验，不足时抛 ValueError
             mask, mask_gray = get_mask_location(
-                model_type, category_dict_utils[cat_idx], model_parse, keypoints
+                model_type, category_dict_utils[cat_idx], model_parse, keypoints,
+                hem_ratio=mask_hem, coverage=coverage,
             )
             mask = mask.resize((768, 1024), Image.NEAREST)
             # 手部保持（始终开启）：用腕关键点沿前臂方向定向挖掉手掌重绘区，
             # 避免扩散模型重绘导致手部变形。parsing 常把手误判进重绘区把手画坏，
             # 用关键点定位更可靠；椭圆只挖手掌、不侵吞袖子/躯干。
-            mask = exclude_hand_regions(mask, keypoints)
+            mask = exclude_hand_regions(mask, keypoints, image=vton)
+            # 再用人体解析保护包、鞋、头发、面部和背景，避免二次生成侵入非服装区域。
+            mask = exclude_parse_regions(
+                mask,
+                model_parse,
+                protected_labels=(0, 1, 2, 3, 9, 10, 11, 16),
+            )
+            # 袖带比真实袖子宽时会把背景写进重绘区（模型会把背景补成浅色袖子），
+            # 先裁到人体轮廓内，再由下面的同色扩展把袖子外缘补回来。
+            mask = clip_mask_to_human(mask, model_parse)
+            # 补齐解析漏标的原上衣像素（如黑色上衣/袖口），只向上装邻域小幅扩展。
+            # 上装覆盖整件原上衣时（UPPER_FULL_COVERAGE），mask 下沿就是原衣下摆，
+            # 允许向下多补一段：袖口常被 hand 椭圆和解析漏标切掉，留下绿色残留。
+            mask = expand_mask_by_color(
+                mask, vton, model_parse,
+                bottom_slack=60 if (coverage == COVERAGE_UPPER and UPPER_FULL_COVERAGE) else 3,
+            )
             # mask_gray 与最终 mask 保持一致（127 灰阶 = 重绘区填充）
             mask_gray = Image.eval(mask, lambda v: v // 2)
+
             masked_vton_img = Image.composite(mask_gray, vton, mask)
 
-            # 多种子候选：预处理只做一次，仅种子不同，按服装颜色保留度选优
-            seeds = _derive_seeds(seed, candidate_count)
-            results = []
-            for sd in seeds:
-                images = ootd_model(
-                    model_type=model_type,
-                    category=category_dict[cat_idx],
-                    image_garm=garm,
-                    image_vton=masked_vton_img,
-                    mask=mask,
-                    image_ori=vton,
-                    num_samples=1,
-                    num_steps=n_steps,
-                    image_scale=image_scale,
-                    seed=sd,
+            # 输入校验通过后才加载 OOTD 模型，避免坏请求白白占用 3GB 显存与加载时间
+            ootd_model = get_ootd_model(model_type)
+
+            def _generate(seed_value, scale_value):
+                """一轮完整生成：候选采样 → 袖子重绘 → 下摆延伸 → 统一收尾。"""
+                local_seeds = _derive_seeds(seed_value, candidate_count)
+                results = []
+                for sd in local_seeds:
+                    images = ootd_model(
+                        model_type=model_type,
+                        category=category_dict[cat_idx],
+                        image_garm=garm,
+                        image_vton=masked_vton_img,
+                        mask=mask,
+                        image_ori=vton,
+                        num_samples=1,
+                        num_steps=n_steps,
+                        image_scale=scale_value,
+                        seed=sd,
+                    )
+                    results.append(
+                        images[0] if isinstance(images, (list, tuple)) else images)
+
+                local_score = None
+                local_scores = None
+                if len(results) > 1:
+                    best_idx, local_score, local_scores = select_best(
+                        results, garm, vton, mask)
+                    local_best = results[best_idx]
+                else:
+                    local_best = results[0]
+
+                # 长外套袖子局部重绘：首轮 HD 常保留原内搭袖子，
+                # 用解析手臂区域再做一次局部扩散，让风衣袖子真正覆盖。
+                if model_type == "hd" and coverage == COVERAGE_THIGH:
+                    try:
+                        local_best = repaint_sleeves(
+                            ootd_model, model_type, category_dict[cat_idx], garm,
+                            local_best, mask, model_parse, keypoints,
+                            n_steps, scale_value, local_seeds[0],
+                        )
+                    except Exception as e:
+                        print(f"[warn] 长外套袖子局部重绘失败，保留首轮结果: {e}")
+
+                # 长款两阶段：首轮只到髋部，第二轮把下摆延伸到大腿目标位置。
+                local_mask = mask
+                if long_pose is not None:
+                    target_y = (long_pose["shoulder"] + float(hem_ratio) *
+                                (long_pose["knee"] - long_pose["shoulder"]))
+                    try:
+                        local_best, band = extend_coat_hem(
+                            ootd_model, model_type, category_dict[cat_idx], garm,
+                            local_best, mask, model_parse, keypoints,
+                            n_steps, scale_value, local_seeds[0],
+                            long_pose["hip"], target_y,
+                        )
+                        if band is not None:
+                            local_mask = Image.fromarray(
+                                np.maximum(np.array(mask),
+                                           np.array(band)).astype(np.uint8))
+                    except Exception as e:
+                        print(f"[warn] 风衣下摆延伸失败，保留首轮结果: {e}")
+
+                # 统一收尾（与 Gradio 共用）：DC 灰雾修复、纯色袖子回填、身份/背景保持
+                local_best = finalize_result(
+                    local_best, vton, local_mask, model_type, coverage, garm,
+                    model_parse, keypoints=keypoints,
                 )
-                results.append(images[0] if isinstance(images, (list, tuple)) else images)
+                return local_best, local_mask, local_seeds, local_score, local_scores
 
-            best_score = None
-            scores = None
-            if len(results) > 1:
-                best_idx, best_score, scores = select_best(results, garm)
-                best = results[best_idx]
-            else:
-                best = results[0]
-
-            # 身份/背景保持（始终开启）：mask 外贴回原图像素（脸/四肢/背景不变形），边界羽化
-            best = preserve_identity(
-                vton, best, mask,
-                dilate=POSTPROCESS_DILATE, feather=POSTPROCESS_FEATHER,
-            )
+            best, final_mask, seeds, best_score, scores = _generate(seed, image_scale)
+            quality = assess_quality(best, vton, final_mask, garm)
+            retried = False
+            # 质量门控：单候选且检测到叠影/替换不足时，换种子并提高引导强度重试一次
+            if quality["suspect"] and len(seeds) == 1 and model_type == "hd":
+                retry_seed = seed + 1 if seed >= 0 else 1
+                retry_scale = min(float(image_scale) + 0.3, 3.0)
+                best2, mask2, _, score2, scores2 = _generate(retry_seed, retry_scale)
+                qa2 = assess_quality(best2, vton, mask2, garm)
+                if (qa2["ghost_ratio"], -qa2["coverage_ratio"]) < (
+                        quality["ghost_ratio"], -quality["coverage_ratio"]):
+                    best, final_mask, quality = best2, mask2, qa2
+                    best_score, scores = score2, scores2
+                retried = True
 
         meta = {
             "postprocess": True,
@@ -311,6 +425,14 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
             "seed_used": seeds[0] if len(seeds) == 1 else None,
             "best_score": round(best_score, 4) if best_score is not None else None,
             "scores": [round(s, 4) for s in scores] if scores else None,
+            "hem_ratio": round(float(hem_ratio), 3),
+            "hem_ratio_source": hem_ratio_source,
+            "coverage": coverage,
+            "quality": quality,
+            "retried": retried,
+            "quality_warning": (
+                "检测到服装区叠影或替换不足，建议更换光线充足、包含膝盖的全身照，"
+                "或提高候选数量后重试" if quality["suspect"] else None),
         }
         return best, meta
     finally:
@@ -362,12 +484,15 @@ def tryon(
     model_image: UploadFile = File(...),
     cloth_image: UploadFile = File(...),
     category: str = Form("Upper-body"),
-    model_type: str = Form("dc"),
-    n_steps: int = Form(25),
-    image_scale: float = Form(1.5),
+    model_type: str = Form("auto"),
+    garment_type: str = Form("auto"),
+    coverage: str = Form("auto"),
+    n_steps: Optional[int] = Form(None),
+    image_scale: Optional[float] = Form(None),
     auto_preprocess: bool = Form(True),
     seed: int = Form(-1),
-    candidate_count: int = Form(1),
+    candidate_count: Optional[int] = Form(None),
+    hem_ratio: Optional[float] = Form(None),
 ):
     # 请求体大小硬限制：Content-Length 超限时直接 413（防 DoS）。
     # 即使 body 先被 Starlette 暂存到磁盘临时文件，也不会再读入应用内存；
@@ -375,10 +500,58 @@ def tryon(
     cl = request.headers.get("content-length")
     if cl is not None and cl.isdigit() and int(cl) > MAX_REQUEST_BYTES:
         raise HTTPException(413, f"请求体过大（{int(cl) // 1024 // 1024}MB > {MAX_REQUEST_BYTES // 1024 // 1024}MB 上限）")
+
+    # 服装类型模板：显式类型会锁定类别/模型与默认参数；auto 保持手动模式
+    from preprocess_garment import get_garment_preset
+    preset = get_garment_preset(garment_type)
+    if garment_type != "auto" and preset is None:
+        raise HTTPException(400, f"未知的 garment_type: {garment_type}")
+    if preset:
+        category = preset["category"]
+        if model_type == "auto":
+            model_type = preset["model_type"]
+        if coverage == "auto":
+            coverage = preset.get("coverage", COVERAGE_UPPER)
+        if hem_ratio is None:
+            hem_ratio = preset["hem_ratio"]
+        if n_steps is None:
+            n_steps = preset["n_steps"]
+        if image_scale is None:
+            image_scale = preset["image_scale"]
+        if candidate_count is None:
+            candidate_count = preset["candidate_count"]
+
     if category not in _CATEGORY_MAP:
         raise HTTPException(400, f"category 必须是 {list(_CATEGORY_MAP)}")
-    if model_type not in ("hd", "dc"):
-        raise HTTPException(400, "model_type 必须是 hd 或 dc")
+    # 默认 auto：上装用专门训练的 HD，其余类别用 DC，避免上装误用 DC 导致结构失真
+    if model_type == "auto":
+        model_type = "hd" if category == "Upper-body" else "dc"
+    elif model_type not in ("hd", "dc"):
+        raise HTTPException(400, "model_type 必须是 auto、hd 或 dc")
+
+    # 遮盖范围：未显式指定时按类别推导；长外套需显式 coverage=thigh 或选择 long_coat 模板
+    if coverage == "auto":
+        coverage = {
+            "Upper-body": COVERAGE_UPPER,
+            "Dress": COVERAGE_FULL,
+            "Lower-body": COVERAGE_LOWER,
+        }.get(category, COVERAGE_UPPER)
+    if coverage not in VALID_COVERAGES:
+        raise HTTPException(
+            400, f"coverage 必须是 auto/{'/'.join(sorted(VALID_COVERAGES))}")
+    if category == "Upper-body" and coverage not in (COVERAGE_UPPER, COVERAGE_THIGH):
+        raise HTTPException(400, "Upper-body 的 coverage 只能是 upper 或 thigh")
+    if category == "Dress" and coverage != COVERAGE_FULL:
+        raise HTTPException(400, "Dress 的 coverage 只能是 full")
+    if category == "Lower-body" and coverage != COVERAGE_LOWER:
+        raise HTTPException(400, "Lower-body 的 coverage 只能是 lower")
+    # 未选模板且未传参时使用基础默认值
+    if n_steps is None:
+        n_steps = 25
+    if image_scale is None:
+        image_scale = 1.5
+    if candidate_count is None:
+        candidate_count = 1
     if not (N_STEPS_MIN <= n_steps <= N_STEPS_MAX):
         raise HTTPException(
             400, f"n_steps 必须在 {N_STEPS_MIN}-{N_STEPS_MAX} 之间（收到 {n_steps}）")
@@ -390,6 +563,9 @@ def tryon(
     if not (CANDIDATE_MIN <= candidate_count <= CANDIDATE_MAX):
         raise HTTPException(
             400, f"candidate_count 必须在 {CANDIDATE_MIN}-{CANDIDATE_MAX} 之间（收到 {candidate_count}）")
+    if hem_ratio is not None and not (HEM_RATIO_MIN <= hem_ratio <= HEM_RATIO_MAX):
+        raise HTTPException(
+            400, f"hem_ratio 必须在 {HEM_RATIO_MIN}-{HEM_RATIO_MAX} 之间（收到 {hem_ratio}）")
 
     # 上传校验 + 空图校验放在推理锁之前：坏请求不应阻塞真实推理的 GPU 锁
     try:
@@ -411,7 +587,7 @@ def tryon(
         try:
             result, meta = run_tryon(model_img, garm_img, category, model_type,
                                      n_steps, image_scale, seed, auto_preprocess,
-                                     candidate_count)
+                                     candidate_count, hem_ratio, coverage)
         except GPUBusyError as e:
             raise HTTPException(429, str(e))
         except ValueError as e:
@@ -428,11 +604,18 @@ def tryon(
             "elapsed": round(time.time() - t0, 1),
             "category": category,
             "model_type": model_type,
+            "garment_type": garment_type,
+            "coverage": meta["coverage"],
             "postprocess": meta["postprocess"],
             "candidate_count": meta["candidate_count"],
             "preserve_hands": meta["preserve_hands"],
             "best_score": meta["best_score"],
             "scores": meta["scores"],
+            "hem_ratio": meta["hem_ratio"],
+            "hem_ratio_source": meta["hem_ratio_source"],
+            "quality": meta["quality"],
+            "retried": meta["retried"],
+            "quality_warning": meta["quality_warning"],
         }
     finally:
         _infer_lock.release()

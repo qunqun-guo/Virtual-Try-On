@@ -9,12 +9,21 @@ from pathlib import Path
 import sys
 import traceback
 import torch
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageChops
 
-from utils_ootd import get_mask_location
+from utils_ootd import get_mask_location, get_long_coat_pose, COVERAGE_UPPER
+from preprocess_garment import GARMENT_PRESETS, get_garment_preset
 
 PROJECT_ROOT = Path(__file__).absolute().parents[1].absolute()
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# 与浏览器插件后端共用同一套后处理，避免两端效果不一致
+EXT_DIR = Path(__file__).absolute().parents[2] / "Browser extension"
+sys.path.insert(0, str(EXT_DIR))
+from postprocess import (exclude_hand_regions, exclude_parse_regions,
+                         expand_mask_by_color, clip_mask_to_human, select_best,
+                         repaint_sleeves,
+                         finalize_result, extend_coat_hem, assess_quality)  # noqa: E402
 
 import time
 from preprocess.openpose.run_openpose import OpenPose
@@ -107,22 +116,29 @@ def _prepare_garm(garm_img_path, auto_preprocess):
             img = preprocess_garment_image(img)
         except Exception as e:
             print(f"[warn] 服装图预处理失败，使用原图: {e}")
-    return img.resize((768, 1024))
+    # 统一等比 letterbox，避免直接 resize 拉伸服装比例
+    from preprocess_garment import fit_to_canvas
+    return fit_to_canvas(img)
 
 
-def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed, auto_preprocess=True):
+def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed,
+               hem_ratio=0.72, auto_hem=True, auto_preprocess=True, garment_type="auto"):
     model_type = 'hd'
     category = 0 # 0:upperbody; 1:lowerbody; 2:dress
+    preset = get_garment_preset(garment_type)
+    coverage = preset.get("coverage", "upper") if preset else "upper"
     gpu_lock_h = acquire_gpu_lock(300.0)
     if gpu_lock_h is None:
         raise gr.Error("GPU 正被其他进程占用（如浏览器插件正在推理），请稍后再试")
     try:
         _get_preprocess_models()
         _load_preprocess_gpu()
-        ootd_model_hd = get_ootd_model(model_type)
 
         with torch.no_grad():
             garm_img = _prepare_garm(garm_img, auto_preprocess)
+            if auto_hem:
+                from preprocess_garment import estimate_hem_ratio
+                hem_ratio = estimate_hem_ratio(garm_img, coverage=coverage)
             vton_img = Image.open(vton_img).resize((768, 1024))
             keypoints = openpose_model(vton_img.resize((384, 512)))
             model_parse, _ = parsing_model(vton_img.resize((384, 512)))
@@ -130,26 +146,103 @@ def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed, auto_p
             # Free openpose GPU memory before loading/running the OOTD UNets.
             _free_preprocess_gpu()
 
-            mask, mask_gray = get_mask_location(model_type, category_dict_utils[category], model_parse, keypoints)
+            # 长款输入校验：膝盖必须真实可见，否则衣长标尺会落空
+            long_pose = None
+            if coverage == "thigh":
+                long_pose = get_long_coat_pose(keypoints)
+                if not long_pose["ok"]:
+                    raise gr.Error(
+                        f"长款需要包含膝盖的全身照：{long_pose['reason']}。"
+                        f"请更换照片，或改选常规上装/短外套模板。")
+            # 首轮只生成到髋部，第二轮再向下延伸
+            mask_hem = long_pose["hip_ratio"] if long_pose else hem_ratio
+            mask, _ = get_mask_location(model_type, category_dict_utils[category], model_parse, keypoints,
+                                       hem_ratio=mask_hem, coverage=coverage)
             mask = mask.resize((768, 1024), Image.NEAREST)
-            mask_gray = mask_gray.resize((768, 1024), Image.NEAREST)
-            
+            # 与插件后端一致：手部精确保护、固定区域保护、同色上衣扩展
+            mask = exclude_hand_regions(mask, keypoints, image=vton_img)
+            mask = exclude_parse_regions(mask, model_parse)
+            mask = clip_mask_to_human(mask, model_parse)
+            mask = expand_mask_by_color(
+                mask, vton_img, model_parse,
+                bottom_slack=60 if coverage == COVERAGE_UPPER else 3)
+            mask_gray = Image.eval(mask, lambda v: v // 2)
+
             masked_vton_img = Image.composite(mask_gray, vton_img, mask)
 
-            images = ootd_model_hd(
-                model_type=model_type,
-                category=category_dict[category],
-                image_garm=garm_img,
-                image_vton=masked_vton_img,
-                mask=mask,
-                image_ori=vton_img,
-                num_samples=n_samples,
-                num_steps=n_steps,
-                image_scale=image_scale,
-                seed=seed,
-            )
+            # 输入校验通过后才加载 OOTD 模型，避免坏请求白白占用显存
+            ootd_model_hd = get_ootd_model(model_type)
 
-        return images
+            def _run_once(seed_value, scale_value):
+                """一轮完整生成：采样 → 袖子重绘 → 下摆延伸 → 统一收尾。"""
+                imgs = ootd_model_hd(
+                    model_type=model_type,
+                    category=category_dict[category],
+                    image_garm=garm_img,
+                    image_vton=masked_vton_img,
+                    mask=mask,
+                    image_ori=vton_img,
+                    num_samples=n_samples,
+                    num_steps=n_steps,
+                    image_scale=scale_value,
+                    seed=seed_value,
+                )
+                if not isinstance(imgs, (list, tuple)):
+                    imgs = [imgs]
+                if len(imgs) > 1:
+                    best_idx, _, _ = select_best(imgs, garm_img, vton_img, mask)
+                    cur = imgs[best_idx]
+                else:
+                    cur = imgs[0]
+
+                if coverage == "thigh":
+                    try:
+                        cur = repaint_sleeves(
+                            ootd_model_hd, model_type, category_dict[category], garm_img,
+                            cur, mask, model_parse, keypoints,
+                            n_steps, scale_value, seed_value,
+                        )
+                    except Exception as e:
+                        print(f"[warn] 长外套袖子局部重绘失败，保留首轮结果: {e}")
+
+                cur_mask = mask
+                if long_pose is not None:
+                    target_y = (long_pose["shoulder"] + float(hem_ratio) *
+                                (long_pose["knee"] - long_pose["shoulder"]))
+                    try:
+                        cur, band = extend_coat_hem(
+                            ootd_model_hd, model_type, category_dict[category], garm_img,
+                            cur, mask, model_parse, keypoints,
+                            n_steps, scale_value, seed_value,
+                            long_pose["hip"], target_y,
+                        )
+                        if band is not None:
+                            cur_mask = ImageChops.lighter(mask, band)
+                    except Exception as e:
+                        print(f"[warn] 风衣下摆延伸失败，保留首轮结果: {e}")
+
+                cur = finalize_result(
+                    cur, vton_img, cur_mask, model_type, coverage, garm_img,
+                    model_parse, keypoints=keypoints,
+                )
+                return cur, cur_mask
+
+            best, final_mask = _run_once(seed, image_scale)
+            quality = assess_quality(best, vton_img, final_mask, garm_img)
+            # 质量门控：单样本且检测到叠影/替换不足时，换种子并提高引导强度重试一次
+            if quality["suspect"] and n_samples == 1:
+                retry_seed = seed + 1 if seed >= 0 else 1
+                retry_scale = min(float(image_scale) + 0.3, 3.0)
+                best2, mask2 = _run_once(retry_seed, retry_scale)
+                qa2 = assess_quality(best2, vton_img, mask2, garm_img)
+                if (qa2["ghost_ratio"], -qa2["coverage_ratio"]) < (
+                        quality["ghost_ratio"], -quality["coverage_ratio"]):
+                    best, final_mask, quality = best2, mask2, qa2
+            if quality["suspect"]:
+                gr.Warning("检测到服装区叠影或替换不足，建议更换光线充足、包含膝盖的"
+                           "全身照，或提高 Images 数量后重试。")
+
+        return [best]
     except gr.Error:
         raise
     except Exception as e:
@@ -158,14 +251,21 @@ def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed, auto_p
     finally:
         release_gpu_lock(gpu_lock_h)
 
-def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, seed, auto_preprocess=True):
+def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, seed,
+               hem_ratio=0.72, auto_hem=True, auto_preprocess=True, garment_type="auto"):
     model_type = 'dc'
+    category_name = category
     if category == 'Upper-body':
         category = 0
     elif category == 'Lower-body':
         category = 1
     else:
         category =2
+    preset = get_garment_preset(garment_type)
+    if preset and preset.get("coverage"):
+        coverage = preset["coverage"]
+    else:
+        coverage = {"Upper-body": "upper", "Dress": "full", "Lower-body": "lower"}[category_name]
     gpu_lock_h = acquire_gpu_lock(300.0)
     if gpu_lock_h is None:
         raise gr.Error("GPU 正被其他进程占用（如浏览器插件正在推理），请稍后再试")
@@ -176,6 +276,9 @@ def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, se
 
         with torch.no_grad():
             garm_img = _prepare_garm(garm_img, auto_preprocess)
+            if auto_hem and category == 0:
+                from preprocess_garment import estimate_hem_ratio
+                hem_ratio = estimate_hem_ratio(garm_img, coverage=coverage)
             vton_img = Image.open(vton_img).resize((768, 1024))
             keypoints = openpose_model(vton_img.resize((384, 512)))
             model_parse, _ = parsing_model(vton_img.resize((384, 512)))
@@ -183,10 +286,14 @@ def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, se
             # Free openpose GPU memory before loading/running the OOTD UNets.
             _free_preprocess_gpu()
 
-            mask, mask_gray = get_mask_location(model_type, category_dict_utils[category], model_parse, keypoints)
+            mask, _ = get_mask_location(model_type, category_dict_utils[category], model_parse, keypoints,
+                                       hem_ratio=hem_ratio, coverage=coverage)
             mask = mask.resize((768, 1024), Image.NEAREST)
-            mask_gray = mask_gray.resize((768, 1024), Image.NEAREST)
-            
+            mask = exclude_hand_regions(mask, keypoints)
+            mask = exclude_parse_regions(mask, model_parse)
+            mask = expand_mask_by_color(mask, vton_img, model_parse)
+            mask_gray = Image.eval(mask, lambda v: v // 2)
+
             masked_vton_img = Image.composite(mask_gray, vton_img, mask)
 
             images = ootd_model_dc(
@@ -202,7 +309,20 @@ def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, se
                 seed=seed,
             )
 
-        return images
+            if not isinstance(images, (list, tuple)):
+                images = [images]
+            if len(images) > 1:
+                best_idx, _, _ = select_best(images, garm_img, vton_img, mask)
+                best = images[best_idx]
+            else:
+                best = images[0]
+
+            best = finalize_result(
+                best, vton_img, mask, model_type, coverage, garm_img,
+                model_parse, keypoints=keypoints,
+            )
+
+        return [best]
     except gr.Error:
         raise
     except Exception as e:
@@ -229,14 +349,26 @@ with block:
             result_gallery = gr.Gallery(label='Output', show_label=False, elem_id="gallery", preview=True, scale=1)   
     with gr.Column():
         run_button = gr.Button(value="Run")
+        garment_type_hd = gr.Dropdown(
+            label="服装类型模板（短外套/衬衫/长外套）",
+            choices=[("自动（手动）", "auto")] + [
+                (p["label"], k) for k, p in GARMENT_PRESETS.items()
+                if p["category"] == "Upper-body"
+            ],
+            value="auto",
+        )
         n_samples = gr.Slider(label="Images", minimum=1, maximum=4, value=1, step=1)
         n_steps = gr.Slider(label="Steps", minimum=20, maximum=40, value=25, step=1)
         # scale = gr.Slider(label="Scale", minimum=1.0, maximum=12.0, value=5.0, step=0.1)
         image_scale = gr.Slider(label="Guidance scale", minimum=1.0, maximum=5.0, value=1.5, step=0.1)
         seed = gr.Slider(label="Seed", minimum=-1, maximum=2147483647, step=1, value=-1)
+        hem_ratio = gr.Slider(label="衣长 hem_ratio（上装=肩→髋；长外套=肩→膝，0.75 约大腿中部）",
+                              minimum=0.45, maximum=0.95, value=0.72, step=0.01)
+        auto_hem = gr.Checkbox(label="自动估计衣长（按服装比例，勾选后忽略上面的滑块）", value=True)
         auto_prep = gr.Checkbox(label="自动预处理服装图（去背景 / 去水印）", value=True)
 
-    ips = [vton_img, garm_img, n_samples, n_steps, image_scale, seed, auto_prep]
+    ips = [vton_img, garm_img, n_samples, n_steps, image_scale, seed, hem_ratio,
+           auto_hem, auto_prep, garment_type_hd]
     run_button.click(fn=process_hd, inputs=ips, outputs=[result_gallery])
 
 
@@ -254,15 +386,53 @@ with block:
             result_gallery_dc = gr.Gallery(label='Output', show_label=False, elem_id="gallery", preview=True, scale=1)   
     with gr.Column():
         run_button_dc = gr.Button(value="Run")
+        garment_type_dc = gr.Dropdown(
+            label="服装类型模板",
+            choices=[("自动（手动）", "auto")] + [
+                (p["label"], k) for k, p in GARMENT_PRESETS.items()
+            ],
+            value="auto",
+        )
         n_samples_dc = gr.Slider(label="Images", minimum=1, maximum=4, value=1, step=1)
         n_steps_dc = gr.Slider(label="Steps", minimum=20, maximum=40, value=25, step=1)
         # scale_dc = gr.Slider(label="Scale", minimum=1.0, maximum=12.0, value=5.0, step=0.1)
         image_scale_dc = gr.Slider(label="Guidance scale", minimum=1.0, maximum=5.0, value=1.5, step=0.1)
         seed_dc = gr.Slider(label="Seed", minimum=-1, maximum=2147483647, step=1, value=-1)
+        hem_ratio_dc = gr.Slider(label="衣长 hem_ratio（上装=肩→髋；长外套=肩→膝，0.75 约大腿中部）",
+                                 minimum=0.45, maximum=0.95, value=0.72, step=0.01)
+        auto_hem_dc = gr.Checkbox(label="自动估计衣长（按服装比例，勾选后忽略上面的滑块）", value=True)
         auto_prep_dc = gr.Checkbox(label="自动预处理服装图（去背景 / 去水印）", value=True)
 
-    ips_dc = [vton_img_dc, garm_img_dc, category_dc, n_samples_dc, n_steps_dc, image_scale_dc, seed_dc, auto_prep_dc]
+    ips_dc = [vton_img_dc, garm_img_dc, category_dc, n_samples_dc, n_steps_dc,
+              image_scale_dc, seed_dc, hem_ratio_dc, auto_hem_dc, auto_prep_dc,
+              garment_type_dc]
     run_button_dc.click(fn=process_dc, inputs=ips_dc, outputs=[result_gallery_dc])
+
+    # 服装类型模板：只联动参数控件，不改变当前模型的 HD/DC 选择
+    def _apply_hd_preset(name, cur_steps, cur_scale, cur_hem):
+        preset = get_garment_preset(name)
+        if not preset:
+            return cur_steps, cur_scale, cur_hem, True
+        return preset["n_steps"], preset["image_scale"], preset["hem_ratio"], False
+
+    garment_type_hd.change(
+        fn=_apply_hd_preset,
+        inputs=[garment_type_hd, n_steps, image_scale, hem_ratio],
+        outputs=[n_steps, image_scale, hem_ratio, auto_hem],
+    )
+
+    def _apply_dc_preset(name, cur_category, cur_steps, cur_scale, cur_hem):
+        preset = get_garment_preset(name)
+        if not preset:
+            return cur_category, cur_steps, cur_scale, cur_hem, True
+        return (preset["category"], preset["n_steps"], preset["image_scale"],
+                preset["hem_ratio"], False)
+
+    garment_type_dc.change(
+        fn=_apply_dc_preset,
+        inputs=[garment_type_dc, category_dc, n_steps_dc, image_scale_dc, hem_ratio_dc],
+        outputs=[category_dc, n_steps_dc, image_scale_dc, hem_ratio_dc, auto_hem_dc],
+    )
 
 # share=False serves frontend assets (CSS/JS) from the local gradio package
 # (./assets/...) instead of the remote S3 CDN. The S3 CDN triggers the
