@@ -47,9 +47,28 @@
 
       <!-- 截图功能：截取当前购物网页，框选服装区域后作为服装图（不影响既有本地上传） -->
       <div class="capture-row">
-        <button id="captureBtn" type="button" class="capture-btn" title="截取当前网页，框选服装作为服装图">
+        <button
+          id="captureBtn"
+          type="button"
+          class="capture-btn"
+          title="截取当前网页，框选服装作为服装图"
+        >
           <span class="capture-icon">📷</span> 截取当前网页作为服装图
         </button>
+      </div>
+
+      <div class="controls">
+        <div class="field">
+          <label for="garmentType">服装类型（参数模板）</label>
+          <select id="garmentType">
+            <option value="auto" selected>自动（手动调参）</option>
+            <option value="short_jacket">短外套/夹克</option>
+            <option value="shirt">衬衫/T恤（常规上装）</option>
+            <option value="long_coat">风衣/长外套</option>
+            <option value="dress">连衣裙</option>
+            <option value="bottom">裤子/半身裙</option>
+          </select>
+        </div>
       </div>
 
       <div class="controls">
@@ -64,7 +83,8 @@
         <div class="field">
           <label for="modelType">模型</label>
           <select id="modelType">
-            <option value="dc">全身 DC（推荐）</option>
+            <option value="auto" selected>自动（上装 HD / 其他 DC）</option>
+            <option value="dc">全身 DC</option>
             <option value="hd">半身 HD（仅上装）</option>
           </select>
         </div>
@@ -72,7 +92,29 @@
 
       <div class="controls">
         <div class="field">
-          <label for="steps">推理步数 <span id="stepsVal">25</span> <button class="help-btn" type="button" data-help="steps" title="查看说明">?</button></label>
+          <label for="hemRatio">上装衣长（仅上装生效）</label>
+          <select id="hemRatio">
+            <option value="" selected>自动（按服装比例估计）</option>
+            <option value="0.58">短款（腰上，如夹克/短外套）</option>
+            <option value="0.72">常规（自然腰线）</option>
+            <option value="0.85">长款（过胯，如风衣/长衬衫）</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="field">
+          <label for="steps"
+            >推理步数 <span id="stepsVal">25</span>
+            <button
+              class="help-btn"
+              type="button"
+              data-help="steps"
+              title="查看说明"
+            >
+              ?
+            </button></label
+          >
           <input
             type="range"
             id="steps"
@@ -83,7 +125,17 @@
           />
         </div>
         <div class="field">
-          <label for="scale">引导强度 <span id="scaleVal">1.5</span> <button class="help-btn" type="button" data-help="scale" title="查看说明">?</button></label>
+          <label for="scale"
+            >引导强度 <span id="scaleVal">1.5</span>
+            <button
+              class="help-btn"
+              type="button"
+              data-help="scale"
+              title="查看说明"
+            >
+              ?
+            </button></label
+          >
           <input
             type="range"
             id="scale"
@@ -91,6 +143,22 @@
             max="5.0"
             value="1.5"
             step="0.1"
+          />
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="field">
+          <label for="candidateCount"
+            >候选数量 <span id="candidateVal">3</span></label
+          >
+          <input
+            type="range"
+            id="candidateCount"
+            min="1"
+            max="5"
+            value="3"
+            step="1"
           />
         </div>
       </div>
@@ -124,8 +192,20 @@
 
     <!-- 参数说明弹窗：点击 ? 按钮打开，介绍推理步数 / 引导强度对试穿结果的影响 -->
     <div class="help-modal" id="helpModal" hidden>
-      <div class="help-modal-card" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
-        <button class="help-modal-close" id="helpModalClose" type="button" aria-label="关闭">✕</button>
+      <div
+        class="help-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="helpModalTitle"
+      >
+        <button
+          class="help-modal-close"
+          id="helpModalClose"
+          type="button"
+          aria-label="关闭"
+        >
+          ✕
+        </button>
         <h3 class="help-modal-title" id="helpModalTitle"></h3>
         <div class="help-modal-body" id="helpModalBody"></div>
       </div>
@@ -133,17 +213,40 @@
 
     <!-- 截图裁剪弹窗：截图后框选服装区域，确认后写入服装图 -->
     <div class="crop-modal" id="cropModal" hidden>
-      <div class="crop-modal-card" role="dialog" aria-modal="true" aria-labelledby="cropModalTitle">
-        <button class="crop-modal-close" id="cropModalClose" type="button" aria-label="关闭">✕</button>
+      <div
+        class="crop-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cropModalTitle"
+      >
+        <button
+          class="crop-modal-close"
+          id="cropModalClose"
+          type="button"
+          aria-label="关闭"
+        >
+          ✕
+        </button>
         <h3 class="crop-modal-title" id="cropModalTitle">框选服装区域</h3>
-        <p class="crop-modal-tip">在截图上按住鼠标拖拽，框出服装部分，确认后作为服装图。</p>
+        <p class="crop-modal-tip">
+          在截图上按住鼠标拖拽，框出服装部分，确认后作为服装图。
+        </p>
         <div class="crop-stage" id="cropStage">
           <img id="cropImage" alt="" />
           <div class="crop-selection" id="cropSelection" hidden></div>
         </div>
         <div class="crop-actions">
-          <button id="cropCancelBtn" type="button" class="btn-link">取消</button>
-          <button id="cropConfirmBtn" type="button" class="btn-link primary" disabled>确认使用</button>
+          <button id="cropCancelBtn" type="button" class="btn-link">
+            取消
+          </button>
+          <button
+            id="cropConfirmBtn"
+            type="button"
+            class="btn-link primary"
+            disabled
+          >
+            确认使用
+          </button>
         </div>
       </div>
     </div>

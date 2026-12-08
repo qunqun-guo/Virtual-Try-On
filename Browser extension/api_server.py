@@ -43,6 +43,7 @@ POST /api/tryon     虚拟试穿（multipart/form-data）
 """
 
 import io
+import os
 import sys
 import threading
 import time
@@ -50,6 +51,7 @@ import base64
 import traceback
 import warnings
 
+import cv2
 import numpy as np
 from pathlib import Path
 from typing import Optional
@@ -86,6 +88,8 @@ from postprocess import (select_best, exclude_hand_regions,
                          clip_mask_to_human,
                          repaint_sleeves, finalize_result,
                          extend_coat_hem, assess_quality)  # noqa: E402
+from person_cutout import (prepare_tryon_person, clamp_mask_to_person,
+                           restore_background)  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # 模型加载策略（与 gradio_ootd.py 保持一致）：
@@ -205,13 +209,46 @@ def _prepare_garm(garm_img, auto_preprocess):
             img = preprocess_garment_image(img)
         except Exception as e:
             print(f"[warn] 服装图预处理失败，使用原图: {e}")
-    # 统一等比 letterbox 到 768x1024，避免直接 resize 拉伸服装比例
+    # 统一等比 letterbox 到 768x1024，避免直接 resize 拉伸服装比例；
+    # 白衣服预处理会标记浅灰底，这里必须沿用，不能重新铺成白底。
     from preprocess_garment import fit_to_canvas
-    return fit_to_canvas(img)
+    bg = (getattr(img, "info", {}) or {}).get("bg_color")
+    garm = fit_to_canvas(img, bg_color=bg) if bg is not None else fit_to_canvas(img)
+    garm.info["bg_color"] = bg
+    # 服装预处理记录的内搭颜色要带过去（fit_to_canvas 会生成新的 Image 对象）
+    inner_top = (getattr(img, "info", {}) or {}).get("inner_top")
+    if inner_top:
+        garm.info["inner_top"] = list(inner_top)
+    return garm
+
+
+# 实验开关（临时，环境变量 EXP_MASK_FILL）：garment = 整个重绘区用服装主色填充；
+# garment_neck = 仅重绘区内的原领口皮肤用服装主色填充。空 = 标准灰底。
+EXP_MASK_FILL = os.environ.get("EXP_MASK_FILL", "")
+
+
+def _exp_mask_fill(masked, mask, garm, vton, model_parse):
+    if not EXP_MASK_FILL:
+        return masked
+    from postprocess import _skin_rule, _parse_array
+    g = np.array(garm.convert("RGB")).astype(np.float32)
+    fg = ~((np.abs(g - 238.0).max(axis=2) < 12.0) | (g.min(axis=2) > 245.0))
+    col = tuple(int(c) for c in np.median(g[fg], axis=0)) if int(fg.sum()) > 500 else (128, 128, 128)
+    m = np.array(mask.convert("L")) > 127
+    if EXP_MASK_FILL == "garment_neck":
+        pa = _parse_array(model_parse, masked.size)
+        skin = _skin_rule(np.array(vton.convert("RGB"))) & (pa != 11)
+        skin = cv2.dilate(skin.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))) > 0
+        region = skin & m
+    else:
+        region = m
+    layer = Image.new("RGB", masked.size, col)
+    return Image.composite(layer, masked, Image.fromarray((region * 255).astype(np.uint8)))
 
 
 def _read_image_bytes(upload, name):
     """读取上传字节并校验类型/大小；失败抛 HTTPException(400)。
+
     分块读取：超限立即中断，避免超大文件先整体读入内存再被拒（防内存撑爆）。"""
     ctype = (upload.content_type or "").lower()
     if ctype and ctype not in _ALLOWED_IMAGE_TYPES:
@@ -287,9 +324,10 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
             else:
                 hem_ratio = float(hem_ratio)
                 hem_ratio_source = "manual"
-            vton = model_img.convert("RGB").resize((768, 1024))
-            keypoints = openpose_model(vton.resize((384, 512)))
-            model_parse, _ = parsing_model(vton.resize((384, 512)))
+            # 人物去背景：rembg 抠图 + 人体解析约束 + 发丝红边清理，
+            # 得到边缘干净的白底人物图用于推理，同时保留 alpha 供 mask 约束与背景还原。
+            vton_in, vton, person_alpha, keypoints, model_parse = prepare_tryon_person(
+                model_img, openpose_model, parsing_model)
             _free_preprocess_gpu()
             # 长款输入校验：膝盖必须真实可见，否则"肩→膝"衣长标尺会落空，
             # 长风衣会被静默生成为短外套。校验在生成前完成，坏输入直接 400。
@@ -328,10 +366,15 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
                 mask, vton, model_parse,
                 bottom_slack=60 if (coverage == COVERAGE_UPPER and UPPER_FULL_COVERAGE) else 3,
             )
+            # 最后再裁到人物 alpha 轮廓内，禁止重绘区越过人体把背景混进来
+            mask = clamp_mask_to_person(mask, person_alpha)
             # mask_gray 与最终 mask 保持一致（127 灰阶 = 重绘区填充）
             mask_gray = Image.eval(mask, lambda v: v // 2)
 
-            masked_vton_img = Image.composite(mask_gray, vton, mask)
+            # 模型输入固定使用高质量白底人物图（去背景 + 解析约束 + 红边清理）。
+            # 旧的 parsing 白底逻辑保留兼容参数，但不再覆盖 rembg 结果。
+            masked_vton_img = Image.composite(mask_gray, vton_in, mask)
+            masked_vton_img = _exp_mask_fill(masked_vton_img, mask, garm, vton, model_parse)
 
             # 输入校验通过后才加载 OOTD 模型，避免坏请求白白占用 3GB 显存与加载时间
             ootd_model = get_ootd_model(model_type)
@@ -347,7 +390,7 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
                         image_garm=garm,
                         image_vton=masked_vton_img,
                         mask=mask,
-                        image_ori=vton,
+                        image_ori=vton_in,
                         num_samples=1,
                         num_steps=n_steps,
                         image_scale=scale_value,
@@ -400,7 +443,11 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
                 local_best = finalize_result(
                     local_best, vton, local_mask, model_type, coverage, garm,
                     model_parse, keypoints=keypoints,
+                    inner_top=(getattr(garm, "info", {}) or {}).get("inner_top"),
                 )
+                # 生成后把原背景加回来：人物轮廓 ∪ 服装重绘区取生成图，其余取原图
+                local_best = restore_background(
+                    local_best, vton, person_alpha, local_mask, feather=2)
                 return local_best, local_mask, local_seeds, local_score, local_scores
 
             best, final_mask, seeds, best_score, scores = _generate(seed, image_scale)

@@ -76,5 +76,12 @@ desktop.ini
 Test data/
 测试结果图片/
 
+# ====== 本地预处理示例（含人物照片，不提交）======
+Process picture/
+
+# ====== 智能体 / 运行临时产物 ======
+.workbuddy/
+OOTDiffusion/run/images_output/
+
 # ====== 本机系统配置（注册表策略等，不纳入版本库）======
 *.reg

@@ -15,7 +15,7 @@
                                   避免模型把它放大成一团白斑
   5. 自动裁剪掉透明边缘        -> 得到纯服装的紧边界
   6. 等比缩放到 768x1024 画布内（留边距）
-  7. 居中贴到统一浅灰背景      -> 与训练分布一致，轮廓清晰无干扰
+  7. 居中贴到纯白背景          -> 除服装主体外其余区域全部为白色
 
 用法：
   命令行：  python preprocess_garment.py 输入.jpg 输出.png
@@ -39,9 +39,11 @@ import cv2
 _remove = None
 _session = None
 
-# 模型输入画布与统一底色（与 OOTDiffusion 训练分布一致）
+# 模型输入画布：白色服装用浅灰底（避免白衣服与白底混在一起），
+# 其他颜色服装用纯白底。人物图始终使用白底。
 MODEL_CANVAS = (768, 1024)
-MODEL_BG = (238, 238, 238)
+MODEL_BG = (255, 255, 255)
+GARMENT_GRAY_BG = (200, 200, 200)
 # 衣长估计的经验阈值（基于正面平铺图前景 bbox 的 h/w）
 HEM_RATIO_SHORT = 0.58
 HEM_RATIO_NORMAL = 0.72
@@ -142,7 +144,11 @@ def _near_white_bg_cut(img, thr=235, tol=20):
     if float(np.all(border >= thr, axis=1).mean()) < 0.85:
         return None
 
-    bg = _white_border_mask(rgb, thr=thr - tol)
+    # 背景接近纯白（如 255）时必须用严格阈值：宽松阈值（thr - tol = 215）会把
+    # 白色/浅色服装的受光面（亮度 220~235，且与边框连通）一并当成背景淹没掉，
+    # 实测白衬衫只剩中间一条，模型拿到的不是一件衣服。
+    pure_white = float(np.all(border >= 250, axis=1).mean()) >= 0.97
+    bg = _white_border_mask(rgb, thr=250 if pure_white else thr - tol)
     if float(bg.mean()) > 0.98:  # 几乎全图判为背景，可能是误判
         return None
 
@@ -217,6 +223,9 @@ def _keep_largest_component(rgba, thr=210, open_kernel=3, dilate_kernel=3):
     if num <= 1:
         return rgba
     largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    removed = max(0, num - 2)
+    if removed > 0:
+        print(f"[preprocess] 去除外围 logo/水印/吊牌等碎块 {removed} 个，仅保留服装主体")
     main_mask = (labels == largest).astype(np.uint8) * 255
     # 膨胀主体域，把半透明边缘纳入，避免边缘被硬切
     dk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dilate_kernel, dilate_kernel))
@@ -253,6 +262,154 @@ def _group_mask(region, close_px=15):
     """把碎块（如一行字母）按邻近关系合并成一整块，用于面积/形状判断。"""
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close_px + 1,) * 2)
     return cv2.dilate(region.astype(np.uint8), k) > 0
+
+
+def _fill_placket_gap(rgba, max_gap_ratio=0.25, min_depth_ratio=0.15,
+                      side_px_ratio=0.02, side_min_px=6, min_area_ratio=0.004,
+                      seam_blur=1.5):
+    """补上敞开摆放的两片前襟之间的镂空（透明缝隙）。
+
+    去背后，左右前襟之间的空隙是透明的，贴到浅灰画布上就成了一条浅色"内搭"。
+    服装编码器据此认为这件衣服是敞开的，生成时模特前襟敞开，而开口处没有内搭
+    可画，就被画成皮肤，表现为"露胸口"。
+
+    做法：逐行检查非实心像素（透明或半透明），若一段这样的像素左右两侧紧邻的都是
+    实心布料，且宽度不超过衣服宽度的 max_gap_ratio，就判定为门襟缝隙，用左右两侧
+    布料的镜像纹理补上并设为不透明。顶部 min_depth_ratio 高度（领窝）不处理，
+    保留正常的领口。
+    """
+    alpha = np.array(rgba.getchannel("A"))
+    sil = alpha > 180  # 实心布料；半透明像素多出现在缝隙边缘，也视为待补
+    if int(sil.sum()) < 100:
+        return rgba, 0.0
+    ys, xs = np.where(sil)
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+    gw, gh = max(1, x1 - x0 + 1), max(1, y1 - y0 + 1)
+    d = max(side_min_px, int(round(side_px_ratio * gw)))
+    max_gap = max(4, int(max_gap_ratio * gw))
+    y_start = y0 + int(min_depth_ratio * gh)
+
+    fill = np.zeros(sil.shape, dtype=bool)
+    for y in range(y_start, y1 + 1):
+        row_sil = sil[y]
+        x = x0
+        while x <= x1:
+            if row_sil[x]:
+                x += 1
+                continue
+            a = x
+            while x <= x1 and not row_sil[x]:
+                x += 1
+            b = x - 1
+            if b - a + 1 > max_gap:
+                continue
+            left = sil[y, max(0, a - d):a]
+            right = sil[y, b + 1:min(sil.shape[1], b + 1 + d)]
+            if len(left) and len(right) and left.mean() >= 0.9 and right.mean() >= 0.9:
+                fill[y, a:b + 1] = True
+
+    if not fill.any():
+        return rgba, 0.0
+    # 去掉零碎行段：只保留成片的缝隙
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    fill = cv2.morphologyEx(fill.astype(np.uint8), cv2.MORPH_OPEN, k) > 0
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(
+        fill.astype(np.uint8), connectivity=8)
+    keep = np.zeros_like(fill)
+    for i in range(1, num):
+        if int(stats[i, cv2.CC_STAT_AREA]) >= min_area_ratio * float(sil.sum()):
+            keep |= labels == i
+    fill = keep
+    ratio = float(fill.sum()) / float(sil.sum())
+    if ratio <= 0.0:
+        return rgba, 0.0
+
+    rgb = np.array(rgba.convert("RGB"))
+    fabric_color = np.median(rgb[sil], axis=0)
+    top = _inner_top_color(rgb, fill)
+
+    # 门控 1：大面积缝隙 + 内搭色与服装主色差异大 -> 补出来必然是一块异色补丁
+    if ratio > 0.08 and top is not None and \
+            float(np.linalg.norm(np.asarray(top, dtype=np.float32) - fabric_color)) > 60.0:
+        print(f"[preprocess] 跳过补门襟：缝隙占轮廓 {ratio*100:.1f}% > 8%，"
+              f"且内搭色 {top.astype(int).tolist()} 与服装主色 "
+              f"{fabric_color.astype(int).tolist()} 差异过大")
+        return rgba, 0.0
+    if ratio > 0.15:
+        print(f"[preprocess] 跳过补门襟缝隙：缝隙占轮廓 {ratio*100:.1f}%（>15%），疑似误判")
+        return rgba, 0.0
+
+    # 纹理能量：用来优先从有格纹/纹理的一侧取源，避免镜像到平滑内衬
+    gray_img = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    gx = cv2.Sobel(gray_img, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray_img, cv2.CV_32F, 0, 1, ksize=3)
+    grad = cv2.magnitude(gx, gy)
+    fabric_grad = float(grad[sil].mean())
+
+    out = rgb.copy()
+    H, W = fill.shape
+    for y in range(H):
+        xs_f = np.where(fill[y])[0]
+        if len(xs_f) == 0:
+            continue
+        # 每行可能有多段，逐段做镜像：左半取左侧布料，右半取右侧布料
+        segs = np.split(xs_f, np.where(np.diff(xs_f) > 1)[0] + 1)
+        for seg in segs:
+            a, b = int(seg[0]), int(seg[-1])
+            for x in seg:
+                xl, xr = 2 * a - 1 - int(x), 2 * b + 1 - int(x)
+                # 优先从纹理更强的一侧取源（格纹 vs 平滑内衬）
+                left_e = float(grad[y, max(0, a - d):a].mean()) if a > 0 else 0.0
+                right_e = float(grad[y, b + 1:min(W, b + 1 + d)].mean()) if b + 1 < W else 0.0
+                first, second = (xl, xr) if left_e >= right_e else (xr, xl)
+                for src in (first, second):
+                    src = int(min(max(src, 0), W - 1))
+                    if sil[y, src]:
+                        break
+                out[y, x] = rgb[y, src]
+
+    # 门控 2：补出来的区域纹理明显弱于服装主体 -> 说明镜像到了内衬/背景，
+    # 这样的补丁送入模型会变成一块灰/黑色块，直接放弃补缝。
+    fill_grad = float(grad[fill].mean())
+    if fabric_grad > 1e-3 and fill_grad < fabric_grad * 0.35:
+        print(f"[preprocess] 跳过补门襟：填补区域纹理过弱 "
+              f"({fill_grad:.1f} < 服装纹理 {fabric_grad:.1f} * 0.35)")
+        return rgba, 0.0
+
+    # 缝隙内部轻微模糊，接缝处再做羽化，避免出现一条生硬的镜像边
+    blurred = cv2.GaussianBlur(out, (0, 0), seam_blur)
+    inner = cv2.erode(fill.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    out[inner] = blurred[inner]
+    soft = cv2.GaussianBlur(fill.astype(np.float32), (0, 0), 1.0)
+    soft3 = np.clip(soft, 0.0, 1.0)[..., None]
+    out = out.astype(np.float32) * soft3 + rgb.astype(np.float32) * (1.0 - soft3)
+    out = np.clip(out, 0, 255).astype(np.uint8)
+
+    new_alpha = np.where(fill, 255, alpha).astype(np.uint8)
+    res = Image.fromarray(out, "RGB").convert("RGBA")
+    res.putalpha(Image.fromarray(new_alpha))
+    # 两片前襟之间原本若是浅色内搭（白 T 恤等），记下它的颜色：生成结果里模型把
+    # 敞开处画成皮肤时，后处理据此补成同色内搭，而不是凭空合成布料纹理
+    if top is not None:
+        res.info["inner_top"] = [float(v) for v in top]
+    res.info.update({k: v for k, v in (getattr(rgba, "info", {}) or {}).items()
+                     if k != "inner_top" or top is None})
+    print(f"[preprocess] 补门襟缝隙：{int(fill.sum())} px（占轮廓 {ratio*100:.1f}%），"
+          f"缝隙原色 {'内搭 ' + str(top.astype(int).tolist()) if top is not None else '非内搭'}")
+    return res, ratio
+
+
+def _inner_top_color(rgb, mask, lum_min=60.0, sat_max=40.0, min_px=200):
+    """前襟之间被填平的区域原本若是纯色内搭（T 恤、针织衫，灰/白/深灰均可），
+    返回其中位色；接近黑色或带颜色的（外套内里、印花）返回 None。"""
+    if int(mask.sum()) < min_px:
+        return None
+    c = np.median(rgb[mask].astype(np.float32), axis=0)
+    if float(c.mean()) < lum_min or float(c.max() - c.min()) > sat_max:
+        print(f"[preprocess] 填平区域原色 {c.astype(int).tolist()}，"
+              f"亮度 {float(c.mean()):.0f}，饱和 {float(c.max() - c.min()):.0f}，不按内搭处理")
+        return None
+    return c
 
 
 def _fill_inner_lining(rgba, min_area_ratio=0.004, lum_lo=88.0, lum_hi=190.0,
@@ -326,6 +483,11 @@ def _fill_inner_lining(rgba, min_area_ratio=0.004, lum_lo=88.0, lum_hi=190.0,
 
     res = Image.fromarray(out_img, "RGB").convert("RGBA")
     res.putalpha(rgba.getchannel("A"))
+    res.info.update(getattr(rgba, "info", {}) or {})
+    # 露出的若是浅色内搭（而非深色外套内里），记下颜色供后处理补内搭使用
+    top = _inner_top_color(rgb, fill)
+    if top is not None:
+        res.info["inner_top"] = [float(v) for v in top]
     print(f"[preprocess] 闭合门襟：填充内衬 {int(fill.sum())} px（占轮廓 {ratio*100:.1f}%），主色 {color.astype(int).tolist()}")
     return res, ratio
 
@@ -372,28 +534,129 @@ def _soften_white_graphics(rgba, delta=70.0, sat_max=45.0, keep_hint=0.15,
 
     res = Image.fromarray(out_img, "RGB").convert("RGBA")
     res.putalpha(rgba.getchannel("A"))
+    res.info.update(getattr(rgba, "info", {}) or {})
     print(f"[preprocess] 压暗高亮区：布料亮度 {fabric_lum:.0f}，"
           f"inpaint 填补 {int(bright.sum())} px（占轮廓 {ratio*100:.1f}%），保留原亮度 {keep_hint}")
     return res, ratio
 
 
-def preprocess_garment_image(img, target_size=(768, 1024), bg_color=(238, 238, 238),
+def _dominant_garment_color(rgba):
+    """用 alpha 中心区域估计服装主色，避免背景和边缘阴影干扰。"""
+    alpha = np.array(rgba.getchannel("A"))
+    ys, xs = np.where(alpha > 0)
+    if len(xs) < 100:
+        return np.array([255, 255, 255], dtype=np.float32)
+    cx, cy = int(np.median(xs)), int(np.median(ys))
+    bw = max(8, int((xs.max() - xs.min()) * 0.25))
+    bh = max(8, int((ys.max() - ys.min()) * 0.25))
+    core = np.zeros_like(alpha, dtype=bool)
+    core[max(0, cy - bh):cy + bh, max(0, cx - bw):cx + bw] = True
+    core &= alpha > 0
+    rgb = np.array(rgba.convert("RGB")).astype(np.float32)
+    return np.median(rgb[core], axis=0)
+
+
+def _is_white_garment(color):
+    """主色接近白色：亮度高且 RGB 通道差异很小。"""
+    c = np.asarray(color, dtype=np.float32)
+    return bool(c.mean() > 200 and (c.max() - c.min()) < 30)
+
+
+def _remove_large_offcolor_objects(rgba, dominant, min_ratio=0.02):
+    """白色服装专用：剔除购物袋、大块赠品等与服装主色差异很大的大型连通块。
+
+    只对白色服装启用，避免误删彩色服装的正常拼色/图案。
+    """
+    rgb = np.array(rgba.convert("RGB")).astype(np.int16)
+    alpha = np.array(rgba.getchannel("A"))
+    total = int((alpha > 0).sum())
+    if total < 100:
+        return rgba
+
+    dist = np.linalg.norm(rgb - np.asarray(dominant, dtype=np.int16)[None, None, :], axis=2)
+    far = ((dist > 80) & (alpha > 0)).astype(np.uint8)
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(far, 8)
+    removed = 0
+    for i in range(1, num):
+        if int(stats[i, cv2.CC_STAT_AREA]) <= total * min_ratio:
+            continue
+        comp = (labels == i).astype(np.uint8)
+        # 填掉购物袋内部白色 logo 文字等空洞，再向外扩一点吃掉阴影/描边
+        comp = cv2.morphologyEx(comp, cv2.MORPH_CLOSE,
+                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+        comp = cv2.dilate(comp, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21)))
+        alpha[comp > 0] = 0
+        removed += int((comp > 0).sum())
+
+    if removed == 0:
+        return rgba
+
+    # 清掉残影后再取最大连通域，确保只留下服装主体
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (alpha > 0).astype(np.uint8), 8)
+    if num > 1:
+        idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        alpha = np.where(labels == idx, 255, 0).astype(np.uint8)
+
+    # 白色服装再清一次轮廓凸包之外的异色文字/水印：
+    # 只删"远离主色且落在衣服主体凸包外"的像素，衣服内部印花/图案保留。
+    fabric = ((dist <= 60) & (alpha > 0)).astype(np.uint8)
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(fabric, 8)
+    if num > 1:
+        idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        ys, xs = np.where(labels == idx)
+        if len(xs) > 20:
+            hull = cv2.convexHull(np.stack([xs, ys], axis=1).astype(np.int32))
+            hull_mask = np.zeros_like(alpha, dtype=np.uint8)
+            cv2.fillPoly(hull_mask, [hull], 255)
+            hull_mask = cv2.dilate(
+                hull_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21)))
+            extern = (alpha > 0) & (hull_mask == 0) & (dist > 50)
+            alpha[extern] = 0
+            removed += int(extern.sum())
+
+            # 再按"白布主体 bbox + 少量留白"硬裁一次，彻底去掉左侧促销文字/
+            # 角标等仍在 alpha 里的外围内容（等价于用户允许的 logo 区域裁剪）。
+            pad = 12
+            y1 = max(0, int(ys.min()) - pad)
+            y2 = min(alpha.shape[0], int(ys.max()) + pad + 1)
+            x1 = max(0, int(xs.min()) - pad)
+            x2 = min(alpha.shape[1], int(xs.max()) + pad + 1)
+            box_mask = np.zeros_like(alpha, dtype=np.uint8)
+            box_mask[y1:y2, x1:x2] = 255
+            outside = (alpha > 0) & (box_mask == 0)
+            alpha[outside] = 0
+            removed += int(outside.sum())
+
+    print(f"[preprocess] 白色服装：剔除大型无关物体 {removed} px（购物袋/赠品等）")
+    out = rgba.copy()
+    out.putalpha(Image.fromarray(alpha, "L"))
+    return out
+
+
+def preprocess_garment_image(img, target_size=(768, 1024), bg_color=None,
                               margin=40, close_placket=True,
                               soften_white_text=True):
     """
-    对服装图做去背景 + 闭合门襟 + 弱化白字 + 居中归一化。
+    对服装图做去背景 + 去除外围 logo/水印 + 按颜色选底 + 闭合门襟 + 白字弱化。
 
     :param img: PIL.Image（任意模式）
     :param target_size: (宽, 高)，默认模型输入尺寸 768x1024
-    :param bg_color: 背景色 RGB，默认浅灰 #eeeeee
+    :param bg_color: 背景色 RGB；None 时自动判断：
+                     白色服装 -> 浅灰 #eeeeee，其他颜色 -> 纯白 #ffffff
     :param margin: 服装与画布边缘的最小留白（像素）
     :param close_placket: 用主色填平敞开前襟露出的内衬（默认开）
     :param soften_white_text: 弱化大块纯白文字/图案（默认开）
     :return: PIL.Image (RGB)
     """
-    # 1) 去背景：纯白底电商图优先用连通域阈值，失败/非白底再回退 rembg
+    # 1) 去背景：纯白底电商图优先用连通域阈值；白衣服会被阈值当成背景，
+    #    前景占比明显偏小时回退 rembg 语义分割。
     img = img.convert("RGBA")
     cut = _near_white_bg_cut(img)
+    if cut is not None:
+        a = np.array(cut.getchannel("A"))
+        if float((a > 10).sum()) / a.size < 0.12:
+            cut = None
     if cut is None:
         remove, session = _get_remove()
         # rembg 2.0.69 默认 u2net 模型；alpha_matting 精细抠毛发/织物边缘
@@ -407,13 +670,30 @@ def preprocess_garment_image(img, target_size=(768, 1024), bg_color=(238, 238, 2
     #      避免它们被模型当成服装特征编码而产生鬼影
     cut = _keep_largest_component(cut)
 
+    # 1.55) 服装颜色判断：白色服装剔除购物袋/赠品等大型异色物体，并使用浅灰底；
+    #       其他颜色使用纯白底。显式传入 bg_color 时以调用方为准。
+    dominant = _dominant_garment_color(cut)
+    white_garment = _is_white_garment(dominant)
+    if white_garment:
+        cut = _remove_large_offcolor_objects(cut, dominant)
+    chosen_bg = bg_color if bg_color is not None else (
+        GARMENT_GRAY_BG if white_garment else MODEL_BG)
+    print(f"[preprocess] 服装主色 RGB={tuple(int(v) for v in dominant)}，"
+          f"判定为{'白色' if white_garment else '彩色'}服装，"
+          f"输出{'浅灰' if chosen_bg == GARMENT_GRAY_BG else '纯白'}底")
+
     # 1.6) 纯透明/近空兜底：rembg 未识别到前景（alpha 全 0 或占比极低）时，
-    #      直接回退到原图，避免后续裁剪/缩放后输出空白灰图
+    #      直接回退到原图，避免后续裁剪/缩放后输出空白图
     alpha_arr = np.array(cut.getchannel("A"))
     fg_frac = float((alpha_arr > 10).sum()) / alpha_arr.size
     if fg_frac < 0.005:
         print(f"[preprocess] warn: 前景占比仅 {fg_frac*100:.2f}%，回退原图（未抠图）")
         cut = img.convert("RGBA")
+
+    # 1.65) 补门襟缝隙：敞开摆放的两片前襟之间的透明缝隙贴到灰底后像一条浅色内搭，
+    #      模型会据此生成敞开的前襟并把开口画成皮肤，这里先用两侧布料镜像补平。
+    if close_placket:
+        cut, _ = _fill_placket_gap(cut)
 
     # 1.7) 闭合门襟：敞开摆放露出的内衬用主色填平，
     #      否则模型会据此生成"敞开的外套"，模特胸口皮肤一路露到腰。
@@ -430,8 +710,13 @@ def preprocess_garment_image(img, target_size=(768, 1024), bg_color=(238, 238, 2
     if bbox:
         cut = cut.crop(bbox)
 
-    # 3) 等比缩放并居中贴到统一画布（保留原始宽高比，禁止拉伸）
-    return fit_to_canvas(cut, target_size=target_size, bg_color=bg_color, margin=margin)
+    # 3) 等比缩放并居中贴到画布（保留原始宽高比，禁止拉伸）
+    result = fit_to_canvas(cut, target_size=target_size, bg_color=chosen_bg, margin=margin)
+    result.info["bg_color"] = chosen_bg
+    inner_top = (getattr(cut, "info", {}) or {}).get("inner_top")
+    if inner_top:
+        result.info["inner_top"] = list(inner_top)
+    return result
 
 
 def preprocess_garment_file(in_path, out_path=None, **kwargs):

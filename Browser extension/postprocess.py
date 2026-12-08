@@ -16,6 +16,154 @@ def _to_arr(img):
     return np.array(img.convert("RGB"))
 
 
+# 推理输入背景替换开关：
+#   True（默认）：送入扩散模型的人物图，其身后背景先替换成纯白色。
+#   False：直接使用原背景（旧行为），用于对比。
+WHITEN_BACKGROUND = True
+
+# 人像分割模型（rembg u2net）会话，首次使用时创建并复用
+_HUMAN_SEG_SESSION = None
+
+
+def _parse_array(model_parse, size):
+    w, h = size
+    pa = np.array(model_parse.resize((w, h), Image.NEAREST))
+    return pa[..., 0] if pa.ndim == 3 else pa
+
+
+def _strip_edge_foreign_colors(rgb, person, pa=None, alpha=None, edge_px=24, touch_px=8,
+                               min_px=30, bin_size=16, palette_erode=9, hair_alpha=235):
+    """剔除人物轮廓边缘上"颜色不属于人物自身"的色块。
+
+    挂在身后的红色衣物贴着头发和手臂时，人体解析会把它判成头发/手臂，通用分割
+    模型也会因为它紧贴人物而把它算进前景，于是这条红边留在白底输入里，
+    继续向袖口渗色。人物内部（向内收缩 palette_erode 像素）的颜色构成"人物调色板"，
+    轮廓边缘 edge_px 以内的像素若颜色（按 bin_size 量化并容忍相邻色阶）在调色板中
+    不存在，且所在色块与轮廓外相连，就视为背景；人物自己的肤色、发色、衣色都在
+    调色板里，不会被误删。
+    """
+    k_erode = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * palette_erode + 1,) * 2)
+    interior = cv2.erode(person.astype(np.uint8), k_erode) > 0
+    if int(interior.sum()) < 500:
+        return person
+    k_edge = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * edge_px + 1,) * 2)
+    edge = (cv2.dilate(person.astype(np.uint8), k_edge) > 0) & ~interior
+    edge &= person
+
+    nb = 256 // bin_size + 1
+    c = np.clip(rgb.astype(np.int32) // bin_size, 0, nb - 1)
+    idx = (c[..., 0] * nb + c[..., 1]) * nb + c[..., 2]
+    palette = np.zeros((nb, nb, nb), dtype=bool)
+    palette.flat[np.unique(idx[interior])] = True
+    # 容忍相邻色阶：调色板向 26 邻域膨胀一格
+    grown = palette.copy()
+    p = np.pad(palette, 1)
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                if dx == dy == dz == 0:
+                    continue
+                grown |= p[1 + dx:1 + dx + nb, 1 + dy:1 + dy + nb, 1 + dz:1 + dz + nb]
+    known = grown.flat[idx]
+    cand = edge & ~known
+    # 发梢旁的深色衣物（暗红、深蓝）与染发颜色接近，调色板分不开；但分割模型对
+    # 这些像素的置信度明显低于真发丝（真发边缘 alpha≈255，混入的衣物多在 200 以下），
+    # 因此头发标签内、分割置信度偏低的边缘像素也列为候选。
+    if pa is not None and alpha is not None:
+        cand |= edge & (pa == 2) & (alpha < hair_alpha)
+    if int(cand.sum()) < min_px:
+        return person
+
+    outside = cv2.dilate((~person).astype(np.uint8),
+                         cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * touch_px + 1,) * 2)) > 0
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(
+        cand.astype(np.uint8), connectivity=8)
+    out = person.copy()
+    for i in range(1, num):
+        if int(stats[i, cv2.CC_STAT_AREA]) < min_px:
+            continue
+        comp = labels == i
+        if (comp & outside).any():
+            out &= ~comp
+    return out
+
+
+def person_foreground(model_img, model_parse, thr=200):
+    """人物前景 mask：人体解析的非背景区域 ∩ 通用分割模型的前景，再剔除边缘上的背景色块。
+
+    人体解析会把与头发重叠的衣架、挂在身后的衣物判成头发或上衣，这些像素
+    解析后不是背景，仅靠解析标签无法把它们换成白底，于是继续向袖口渗色。
+    rembg 的 u2net 只提取画面主体（人物），用它把这类与人物粘连的背景物体剔掉；
+    再与解析结果取交集，避免分割模型把人物边缘（发丝、袖口）裁掉过多。
+    分割模型不可用（未下载/推理失败）时退回仅用解析结果。
+    """
+    if not isinstance(model_parse, Image.Image):
+        return None
+    w, h = model_img.size
+    pa = _parse_array(model_parse, (w, h))
+    parse_person = pa != 0
+    if int(parse_person.sum()) == 0:
+        return None
+    person = parse_person
+    alpha = None
+    try:
+        global _HUMAN_SEG_SESSION
+        if _HUMAN_SEG_SESSION is None:
+            from rembg import new_session
+            _HUMAN_SEG_SESSION = new_session("u2net")
+        from rembg import remove
+        out = remove(model_img.convert("RGB"), session=_HUMAN_SEG_SESSION,
+                     post_process_mask=False)
+        alpha = np.array(out)[..., 3]
+        seg_person = alpha > thr
+        if int(seg_person.sum()) < 0.02 * seg_person.size:
+            raise RuntimeError("分割结果过小，疑似失败")
+        both = parse_person & seg_person
+        if int(both.sum()) < 0.5 * int(seg_person.sum()):
+            raise RuntimeError("分割结果与人体解析不一致，疑似失败")
+        person = both
+    except Exception as e:
+        print(f"[postprocess] 分割模型不可用，背景替换仅使用人体解析: {str(e)[:80]}")
+
+    person = _strip_edge_foreign_colors(_to_arr(model_img), person, pa,
+                                         None if alpha is None else alpha)
+    removed = int(parse_person.sum() - person.sum())
+    print(f"[postprocess] 人物前景：剔除与人物粘连的背景 {removed} px")
+    return person
+
+
+def whiten_background(model_img, model_parse, color=(255, 255, 255),
+                      grow_px=3, feather=2.0):
+    """把人物身后的背景替换成纯色，仅用于模型输入；最终合成仍使用原图。
+
+    成因：扩散模型会把重绘区边缘外侧的背景颜色"渗"进衣服。人物身后是白墙时
+    袖子发灰发白，身后是彩色衣物时袖子会带上花纹，呈半透明的"玻璃袖"。
+    实测（5 件衬衫）把背景换成纯色后，格纹/千鸟格服装的袖子能还原出图案。
+
+    做法：人物前景（见 person_foreground）外扩 grow_px 并轻微羽化后与纯色背景
+    合成。与头发重叠的衣物依靠人像分割模型剔除，不再残留在模型输入里。
+    """
+    if not isinstance(model_parse, Image.Image):
+        return model_img
+    img = _to_arr(model_img).astype(np.float32)
+    h, w = img.shape[:2]
+    person = person_foreground(model_img, model_parse)
+    if person is None:
+        return model_img  # 解析失败时不替换，避免输出纯色图
+    if int(person.sum()) == 0:
+        return model_img
+    # 外扩只用于补回人物边缘的抗锯齿像素；被判定为背景的像素不允许被重新纳入
+    pa = _parse_array(model_parse, (w, h))
+    removed = (pa != 0) & ~person
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (grow_px, grow_px))
+    person = (cv2.dilate(person.astype(np.uint8), k) > 0) & ~removed
+    alpha = cv2.GaussianBlur(person.astype(np.float32), (0, 0), feather)
+    alpha = np.clip(alpha, 0.0, 1.0)[..., None]
+    bg = np.array(color, dtype=np.float32)[None, None, :]
+    out = img * alpha + bg * (1.0 - alpha)
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+
+
 def feather_mask(mask, dilate=0, feather=5, partitioned=True):
     """把二值 mask 转成 [0,1] 浮点混合权重。
 
@@ -88,8 +236,27 @@ def preserve_identity(original, generated, mask, dilate=0, feather=6):
 
 
 def _non_bg_mask(arr):
-    """返回服装前景 mask，排除浅灰画布底。"""
-    return ~np.all(np.abs(arr.astype(np.int16) - _BG_GRAY) < 10, axis=2)
+    """返回服装前景 mask。
+
+    先取画布四边的中位色作为底色，再只排除与边框连通的底色区域。
+    这样白衣服配浅灰底、彩衣配白底都能正确保留服装主体与内部印花，
+    不会因为衣服颜色接近底色而被误删。
+    """
+    a = arr.astype(np.int16)
+    h, w = a.shape[:2]
+    border = np.concatenate(
+        [a[0, :, :], a[-1, :, :], a[:, 0, :], a[:, -1, :]], axis=0)
+    bg_color = np.median(border, axis=0)
+    near_bg = np.all(np.abs(a - bg_color[None, None, :]) < 12, axis=2).astype(np.uint8)
+    num, labels = cv2.connectedComponents(near_bg, connectivity=4)
+    if num <= 1:
+        return np.ones((h, w), dtype=bool)
+    border_labels = set(labels[0, :].tolist()) | set(labels[-1, :].tolist()) | \
+                    set(labels[:, 0].tolist()) | set(labels[:, -1].tolist())
+    border_labels.discard(0)
+    bg_mask = (np.isin(labels, list(border_labels))
+               if border_labels else np.zeros((h, w), dtype=bool))
+    return ~bg_mask
 
 
 def _histogram_overlap(a, b, bins=16):
@@ -752,6 +919,183 @@ def assess_quality(result, original, mask, garment):
 #   True（默认）：把模型补成浅色的袖子拉回服装主色，颜色与衣身一致，
 #        代价是纯色回填会损失一部分牛仔纹理，看起来偏"平"。
 #   False：保留模型原始输出（袖子明显偏浅），用于对比。
+# 露胸口修复开关：
+#   True（默认）：生成结果里位于领口正下方、被画成皮肤的开敞区域，用两侧衣身/衣领的
+#        镜像纹理补平，使前襟看起来是闭合的。
+#   False：保留模型原始输出，用于对比。
+CLOSE_EXPOSED_CHEST = True
+
+
+def _skin_rule(rgb, relaxed=False):
+    """YCrCb 肤色判据（含亮度下限，排除暗红色布料）。relaxed=True 时只看色度，
+    用于收拢阴影里的皮肤，代价是可能把个别米色/浅棕布料误判为皮肤。"""
+    ycrcb = cv2.cvtColor(rgb.astype(np.uint8), cv2.COLOR_RGB2YCrCb)
+    cr, cb = ycrcb[..., 1].astype(np.int32), ycrcb[..., 2].astype(np.int32)
+    r, g, b = (rgb[..., i].astype(np.int32) for i in range(3))
+    if relaxed:
+        # 只看色相：处于阴影里的皮肤亮度低、饱和度高，YCrCb 判据会漏，但色相仍是肤色
+        hsv = cv2.cvtColor(rgb.astype(np.uint8), cv2.COLOR_RGB2HSV)
+        hue, sat, val = hsv[..., 0], hsv[..., 1].astype(np.float32), hsv[..., 2].astype(np.float32)
+        return ((hue <= 25) | (hue >= 165)) & (sat >= 15) & (sat <= 200) & (val >= 50)
+    return (cr > 130) & (cr < 185) & (cb > 80) & (cb < 140) & (r > 90) & (r - b > 20) & (r >= g)
+
+
+def close_exposed_chest(result, original, mask, model_parse, keypoints=None,
+                        neck_ratio=0.08, min_px=150, color_dist=60.0, feather=2.0,
+                        inner_top=None):
+    """把领口正下方露出的胸口皮肤补成衣身/衣领纹理或内搭（消除露肤）。
+
+    成因：服装图若是以敞开方式摆放（或领角外翻），扩散模型会生成"敞开的领口"，
+    并把开口内部画成皮肤——它没有内搭可画。实测把服装图的前襟补平、换随机种子、
+    换背景、甚至只把这块区域抹灰让模型局部重画，模型都照样画出皮肤，属于模型
+    对这类服装的固有倾向，只能在结果层修正。
+
+    判定：颈部以下（下颌再往下 neck_ratio×脸高）、双肩之间、位于重绘区内的肤色像素，
+    且与颈部肤色连成一片（面积 ≥ min_px）。双臂、手掌不在肩宽范围内，不受影响。
+    修正（两种补法）：
+      - inner_top 给定（服装图前襟之间原本是浅色内搭）：这片区域补成同色内搭，
+        并沿用原有明暗起伏。结果就是"敞开穿 + 里面一件 T 恤"，不需要合成布料纹理；
+      - 未给定（服装图原本是闭合的，敞开是模型自己画的）：每一列用正下方的衣身
+        布料向上平移补平，使前襟闭合。纯色服装效果好，花纹服装会有拉伸感。
+    """
+    if model_parse is None:
+        return result, 0
+    res = _to_arr(result)
+    ori = _to_arr(original)
+    h, w = res.shape[:2]
+    if ori.shape[:2] != (h, w):
+        ori = np.array(original.convert("RGB").resize((w, h)))
+    m = np.array(mask.convert("L")) if isinstance(mask, Image.Image) else np.asarray(mask)
+    if m.ndim == 3:
+        m = m[..., 0]
+    if m.shape != (h, w):
+        m = cv2.resize(m.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
+    inside = m > 127
+    pa = _parse_array(model_parse, (w, h))
+
+    # 肩宽范围与下颌位置
+    sx0, sx1 = None, None
+    if isinstance(keypoints, dict) and "pose_keypoints_2d" in keypoints:
+        pose = np.array(keypoints["pose_keypoints_2d"], dtype=np.float32).reshape((-1, 2)) * np.array([w / 384.0, h / 512.0])
+        if pose.shape[0] > 5 and pose[2][0] > 2 and pose[5][0] > 2:
+            sx0, sx1 = float(min(pose[2][0], pose[5][0])), float(max(pose[2][0], pose[5][0]))
+    if sx0 is None:
+        cols = np.where(inside.any(axis=0))[0]
+        if len(cols) == 0:
+            return result, 0
+        sx0, sx1 = float(cols.min()), float(cols.max())
+    sw = max(sx1 - sx0, 1.0)
+    cx0, cx1 = int(sx0 + 0.3 * sw), int(sx1 - 0.3 * sw)
+    head = (pa == 11)
+    head_cols = head[:, max(0, cx0):max(0, cx1) + 1]
+    ys = np.where(head_cols.any(axis=1))[0]
+    if len(ys) == 0:
+        return result, 0
+    chin_y, face_top = int(ys.max()), int(ys.min())
+    face_h = max(chin_y - face_top, 1)
+    y_start = chin_y + max(6, int(neck_ratio * face_h))
+    y_end = min(h, chin_y + int(2.5 * face_h))
+    box = np.zeros((h, w), dtype=bool)
+    box[y_start:y_end, max(0, int(sx0 - 0.05 * sw)):min(w, int(sx1 + 0.05 * sw) + 1)] = True
+
+    # 颈部参考肤色：下颌附近的已知皮肤
+    neck = np.zeros((h, w), dtype=bool)
+    neck[max(0, chin_y - int(0.3 * face_h)):chin_y + 2, max(0, cx0):max(0, cx1) + 1] = True
+    skin_ori = _skin_rule(ori) & neck
+    if int(skin_ori.sum()) < 50:
+        return result, 0
+    ref = np.median(ori[skin_ori].astype(np.float32), axis=0)
+    skin = _skin_rule(res) & (np.linalg.norm(res.astype(np.float32) - ref[None, None, :], axis=2) < color_dist)
+
+    cand = skin & inside & box
+    if int(cand.sum()) < min_px:
+        return result, 0
+    # 必须与颈部相连：区域上端落在 y_start 附近的一个带内
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8), connectivity=8)
+    region = np.zeros((h, w), dtype=bool)
+    for i in range(1, num):
+        if int(stats[i, cv2.CC_STAT_AREA]) < min_px:
+            continue
+        comp = labels == i
+        top = int(stats[i, cv2.CC_STAT_TOP])
+        if top <= y_start + 0.25 * face_h:
+            region |= comp
+    if not region.any():
+        return result, 0
+    # 皮肤区域取凸包（V 形下半部分常因阴影漏检），并略向外扩以覆盖肤色边缘
+    region_u8 = region.astype(np.uint8)
+    cnts, _ = cv2.findContours(region_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    hull = np.zeros_like(region_u8)
+    for c in cnts:
+        if cv2.contourArea(c) >= min_px:
+            cv2.fillConvexPoly(hull, cv2.convexHull(c), 1)
+    hull = cv2.dilate(hull, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))) > 0
+    region = hull & box & inside
+
+    out = res.copy()
+    valid = inside & box
+    if inner_top is not None:
+        # 内搭区域 = 领口弧线以下的肤色区域。T 恤领口是贴着脖子下缘的弧线（中间最低），
+        # 两侧顺着领片内缘走，所以不用凸包（凸包顶边会横切脖子、下沿压到领片）。
+        # V 形下半部分处在阴影里，严格肤色判据会漏，用只看色度的宽松判据补收。
+        yy = np.arange(h)[:, None]
+        xx = np.arange(w)[None, :]
+        cx = 0.5 * (sx0 + sx1)
+        hw = max(0.5 * (cx1 - cx0), 1.0)
+        neck_top = chin_y + max(6, int(neck_ratio * face_h))
+        arc = neck_top + 0.30 * face_h * np.clip(1.0 - ((xx - cx) / hw) ** 2, 0.0, 1.0)
+        below_arc = yy >= arc
+        near = cv2.dilate(region.astype(np.uint8),
+                          cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))) > 0
+        # 凸包保证盖满整个 V（含阴影里的皮肤）；色相判据只用来补收凸包外的零星皮肤
+        shadow_skin = _skin_rule(res, relaxed=True) & box & inside & near
+        tee_region = cv2.morphologyEx((region | shadow_skin).astype(np.uint8), cv2.MORPH_CLOSE,
+                                      cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+        region = (tee_region > 0) & box & inside & below_arc
+    filled_px = int(region.sum())
+
+    # 填充：每一列用该列区域正下方的衣身布料向上平移（镜像），格纹/印花可以自然延续；
+    # 不去镜像两侧衣领，否则会在中间拼出一个"蝴蝶结"。
+    if inner_top is not None:
+        # 内搭：以皮肤区域的大尺度明暗（颈部阴影、身体起伏）作为内搭的明暗，
+        # 起伏幅度压低并加上细微布料噪声，避免变成一块平涂色块
+        gray = cv2.cvtColor(res, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        shade = cv2.GaussianBlur(gray, (0, 0), 12.0)
+        ref = float(np.median(shade[region]))
+        gain = np.clip(shade / max(ref, 1.0), 0.55, 1.3) ** 0.6
+        # 领片在内搭上的投影：靠近区域边缘处略暗
+        dist_in = cv2.distanceTransform(region.astype(np.uint8), cv2.DIST_L2, 5)
+        gain *= 1.0 - 0.12 * np.exp(-dist_in / 6.0)
+        col = np.asarray(inner_top, dtype=np.float32)
+        grain = cv2.GaussianBlur(np.random.default_rng(7).normal(0.0, 3.0, gray.shape), (0, 0), 0.8)
+        tee = np.clip(col[None, None, :] * gain[..., None] + grain[..., None], 0, 255)
+        out[region] = tee[region].astype(np.uint8)
+        mode = f"内搭 RGB {np.clip(col, 0, 255).astype(int).tolist()}"
+    else:
+        for x in range(w):
+            ys_r = np.where(region[:, x])[0]
+            if len(ys_r) == 0:
+                continue
+            bottom = int(ys_r.max())
+            for y in ys_r:
+                src_y = bottom + (bottom - y) + 1
+                if src_y >= h or region[src_y, x] or not valid[src_y, x]:
+                    src_y = bottom + 1
+                if src_y >= h:
+                    src_y = h - 1
+                out[y, x] = res[src_y, x]
+        mode = "衣身布料"
+
+    soft = cv2.GaussianBlur(out, (0, 0), 1.5)
+    inner = cv2.erode(region.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    out[inner] = soft[inner]
+    alpha = cv2.GaussianBlur(region.astype(np.float32), (0, 0), feather)
+    alpha = np.clip(alpha, 0.0, 1.0)[..., None]
+    out = np.clip(out.astype(np.float32) * alpha + res.astype(np.float32) * (1.0 - alpha), 0, 255)
+    print(f"[postprocess] 露肤修复：领口下方皮肤区域 {filled_px} px，补成{mode}")
+    return Image.fromarray(out.astype(np.uint8)), int(skin.sum())
+
+
 SLEEVE_COLOR_FIX = True
 
 
@@ -783,11 +1127,14 @@ def fix_bright_sleeves(result, garment, mask, model_parse, keypoints=None,
 
     # 服装主色：服装图前景里偏暗的布料像素
     g = _to_arr(garment).astype(np.float32)
-    bg = (np.abs(g - 238.0).max(axis=2) < 12.0) | (g.min(axis=2) > 245.0)
-    fg = ~bg
+    fg = _non_bg_mask(g.astype(np.uint8))
     if int(fg.sum()) < 500:
         return result
     g_lum = g.mean(axis=2)
+    # 浅色/白色服装不做"发白区域压暗"：白布本身亮度高，若继续按暗色服装处理，
+    # 会把衣服上的深色 logo/印花误当成服装主色，导致整件白衣服被压暗。
+    if float(np.median(g_lum[fg])) > 170.0:
+        return result
     dark = fg & (g_lum < 110.0)
     target = np.median(g[dark] if int(dark.sum()) > 300 else g[fg], axis=0)
     target_lum = float(target.mean())
@@ -821,8 +1168,12 @@ def fix_bright_sleeves(result, garment, mask, model_parse, keypoints=None,
 
 
 def finalize_result(result, original, mask, model_type, coverage, garment,
-                    model_parse, keypoints=None):
-    """统一收尾：DC 灰雾修复 → 袖子颜色修复 → 身份/背景保持。"""
+                    model_parse, keypoints=None, inner_top=None):
+    """统一收尾：DC 灰雾修复 → 袖子颜色修复 → 露肤修复 → 身份/背景保持。
+
+    :param inner_top: 服装图前襟之间内搭的颜色（RGB），由服装预处理记录；有时露出的
+                      胸口皮肤补成内搭，没有时补成衣身布料使前襟闭合。
+    """
     if model_type == "dc":
         result = fix_dc_gray_veil(result, original, mask)
     if model_type == "hd" and coverage == "thigh":
@@ -834,4 +1185,8 @@ def finalize_result(result, original, mask, model_type, coverage, garment,
     if model_type == "hd" and SLEEVE_COLOR_FIX:
         result = fix_bright_sleeves(result, garment, mask, model_parse,
                                     keypoints=keypoints)
+    # 上装：模型把敞开领口的内部画成皮肤时，补成内搭或衣身纹理
+    if model_type == "hd" and CLOSE_EXPOSED_CHEST and coverage in ("upper", "thigh"):
+        result, _ = close_exposed_chest(result, original, mask, model_parse,
+                                        keypoints=keypoints, inner_top=inner_top)
     return preserve_identity(original, result, mask, dilate=0, feather=6)

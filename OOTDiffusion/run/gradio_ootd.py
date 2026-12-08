@@ -24,6 +24,8 @@ from postprocess import (exclude_hand_regions, exclude_parse_regions,
                          expand_mask_by_color, clip_mask_to_human, select_best,
                          repaint_sleeves,
                          finalize_result, extend_coat_hem, assess_quality)  # noqa: E402
+from person_cutout import (prepare_tryon_person, clamp_mask_to_person,
+                           restore_background)  # noqa: E402
 
 import time
 from preprocess.openpose.run_openpose import OpenPose
@@ -116,9 +118,17 @@ def _prepare_garm(garm_img_path, auto_preprocess):
             img = preprocess_garment_image(img)
         except Exception as e:
             print(f"[warn] 服装图预处理失败，使用原图: {e}")
-    # 统一等比 letterbox，避免直接 resize 拉伸服装比例
+    # 统一等比 letterbox，避免直接 resize 拉伸服装比例；
+    # 白衣服预处理会标记浅灰底，这里必须沿用。
     from preprocess_garment import fit_to_canvas
-    return fit_to_canvas(img)
+    bg = (getattr(img, "info", {}) or {}).get("bg_color")
+    garm = fit_to_canvas(img, bg_color=bg) if bg is not None else fit_to_canvas(img)
+    garm.info["bg_color"] = bg
+    # 服装预处理记录的内搭颜色要带过去（fit_to_canvas 会生成新的 Image 对象）
+    inner_top = (getattr(img, "info", {}) or {}).get("inner_top")
+    if inner_top:
+        garm.info["inner_top"] = list(inner_top)
+    return garm
 
 
 def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed,
@@ -139,9 +149,9 @@ def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed,
             if auto_hem:
                 from preprocess_garment import estimate_hem_ratio
                 hem_ratio = estimate_hem_ratio(garm_img, coverage=coverage)
-            vton_img = Image.open(vton_img).resize((768, 1024))
-            keypoints = openpose_model(vton_img.resize((384, 512)))
-            model_parse, _ = parsing_model(vton_img.resize((384, 512)))
+            # 人物去背景：rembg 抠图 + 解析约束 + 发丝红边清理，得到白底人物图
+            vton_in, vton_img, person_alpha, keypoints, model_parse = prepare_tryon_person(
+                Image.open(vton_img), openpose_model, parsing_model)
 
             # Free openpose GPU memory before loading/running the OOTD UNets.
             _free_preprocess_gpu()
@@ -166,9 +176,11 @@ def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed,
             mask = expand_mask_by_color(
                 mask, vton_img, model_parse,
                 bottom_slack=60 if coverage == COVERAGE_UPPER else 3)
+            mask = clamp_mask_to_person(mask, person_alpha)
             mask_gray = Image.eval(mask, lambda v: v // 2)
 
-            masked_vton_img = Image.composite(mask_gray, vton_img, mask)
+            # 模型输入固定使用高质量白底人物图，最终结果再贴回原背景
+            masked_vton_img = Image.composite(mask_gray, vton_in, mask)
 
             # 输入校验通过后才加载 OOTD 模型，避免坏请求白白占用显存
             ootd_model_hd = get_ootd_model(model_type)
@@ -181,7 +193,7 @@ def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed,
                     image_garm=garm_img,
                     image_vton=masked_vton_img,
                     mask=mask,
-                    image_ori=vton_img,
+                    image_ori=vton_in,
                     num_samples=n_samples,
                     num_steps=n_steps,
                     image_scale=scale_value,
@@ -224,7 +236,11 @@ def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed,
                 cur = finalize_result(
                     cur, vton_img, cur_mask, model_type, coverage, garm_img,
                     model_parse, keypoints=keypoints,
+                    inner_top=(getattr(garm_img, "info", {}) or {}).get("inner_top"),
                 )
+                # 生成后把原背景加回来
+                cur = restore_background(
+                    cur, vton_img, person_alpha, cur_mask, feather=2)
                 return cur, cur_mask
 
             best, final_mask = _run_once(seed, image_scale)
@@ -279,9 +295,9 @@ def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, se
             if auto_hem and category == 0:
                 from preprocess_garment import estimate_hem_ratio
                 hem_ratio = estimate_hem_ratio(garm_img, coverage=coverage)
-            vton_img = Image.open(vton_img).resize((768, 1024))
-            keypoints = openpose_model(vton_img.resize((384, 512)))
-            model_parse, _ = parsing_model(vton_img.resize((384, 512)))
+            # 人物去背景：rembg 抠图 + 解析约束 + 发丝红边清理，得到白底人物图
+            vton_in, vton_img, person_alpha, keypoints, model_parse = prepare_tryon_person(
+                Image.open(vton_img), openpose_model, parsing_model)
 
             # Free openpose GPU memory before loading/running the OOTD UNets.
             _free_preprocess_gpu()
@@ -292,9 +308,10 @@ def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, se
             mask = exclude_hand_regions(mask, keypoints)
             mask = exclude_parse_regions(mask, model_parse)
             mask = expand_mask_by_color(mask, vton_img, model_parse)
+            mask = clamp_mask_to_person(mask, person_alpha)
             mask_gray = Image.eval(mask, lambda v: v // 2)
 
-            masked_vton_img = Image.composite(mask_gray, vton_img, mask)
+            masked_vton_img = Image.composite(mask_gray, vton_in, mask)
 
             images = ootd_model_dc(
                 model_type=model_type,
@@ -302,7 +319,7 @@ def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, se
                 image_garm=garm_img,
                 image_vton=masked_vton_img,
                 mask=mask,
-                image_ori=vton_img,
+                image_ori=vton_in,
                 num_samples=n_samples,
                 num_steps=n_steps,
                 image_scale=image_scale,
@@ -320,7 +337,11 @@ def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, se
             best = finalize_result(
                 best, vton_img, mask, model_type, coverage, garm_img,
                 model_parse, keypoints=keypoints,
+                inner_top=(getattr(garm_img, "info", {}) or {}).get("inner_top"),
             )
+            # 生成后把原背景加回来
+            best = restore_background(
+                best, vton_img, person_alpha, mask, feather=2)
 
         return [best]
     except gr.Error:
