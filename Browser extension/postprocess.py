@@ -1100,7 +1100,8 @@ SLEEVE_COLOR_FIX = True
 
 
 def fix_bright_sleeves(result, garment, mask, model_parse, keypoints=None,
-                       lum_delta=40.0, strength=0.95, feather=8.0, sat_max=55.0):
+                       lum_delta=40.0, strength=0.95, feather=8.0, sat_max=55.0,
+                       max_texture=20.0):
     """深色服装的重绘区被补出发白浅色块时，按服装主色把它压回去。
 
     成因：重绘区的边缘紧邻背景（浅色墙、身后挂着的浅色衣服），扩散模型会顺着
@@ -1141,10 +1142,32 @@ def fix_bright_sleeves(result, garment, mask, model_parse, keypoints=None,
     if target_lum > 120.0:
         return result  # 浅色服装，不处理
 
+    # 条纹、字母、印花服装整体纹理很强；这类衣服的发白区域往往就是图案本身，
+    # 压暗会把条纹/字母一起抹掉，因此直接跳过。
+    g_gray = cv2.cvtColor(g.astype(np.uint8), cv2.COLOR_RGB2GRAY)
+    gx = cv2.Sobel(g_gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(g_gray, cv2.CV_32F, 0, 1, ksize=3)
+    g_grad = cv2.magnitude(gx, gy)
+    texture = float(np.median(g_grad[fg]))
+    if texture > max_texture:
+        print(f"[postprocess] 跳过发白区域修复：服装纹理过强（{texture:.1f} > {max_texture}），"
+              f"疑似条纹/印花")
+        return result
+
+    # 只在袖子区域修复；躯干上的浅色图案/印花保持原样
+    if model_parse is not None:
+        pa = _parse_array(model_parse, (res.shape[1], res.shape[0]))
+        sleeve = cv2.dilate(((pa == 14) | (pa == 15)).astype(np.uint8),
+                            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 0
+        if int(sleeve.sum()) < 500:
+            sleeve = inside
+    else:
+        sleeve = inside
+
     lum = res.mean(axis=2)
     sat = res.max(axis=2) - res.min(axis=2)
     # 高亮 + 低饱和 = 发白的布；皮肤饱和度更高，不会被选中
-    bright = inside & (lum > target_lum + lum_delta) & (sat < sat_max)
+    bright = inside & sleeve & (lum > target_lum + lum_delta) & (sat < sat_max)
     ratio = float(bright.sum()) / max(int(inside.sum()), 1)
     if ratio < 0.08:
         return result  # 没有成片的发白区域
@@ -1167,12 +1190,184 @@ def fix_bright_sleeves(result, garment, mask, model_parse, keypoints=None,
     return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
 
 
+def expand_sleeve_mask(mask, model_parse, px=9):
+    """只把袖子/手臂区域向外扩 px 像素，覆盖原内搭在袖口外缘残留的一圈光晕。
+
+    与整张 mask 膨胀相比，不会把领口/衣摆一并扩大，避免领口被领子盖住。
+    """
+    if model_parse is None:
+        return mask
+    arr = np.array(mask.convert("L")) if isinstance(mask, Image.Image) else np.asarray(mask)
+    if arr.ndim == 3:
+        arr = arr[..., 0]
+    h, w = arr.shape
+    pa = _parse_array(model_parse, (w, h))
+    arm = ((pa == 14) | (pa == 15)).astype(np.uint8) * 255
+    if int((arm > 0).sum()) < 50:
+        return mask
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (px * 2 + 1, px * 2 + 1))
+    arm = cv2.dilate(arm, k)
+    return Image.fromarray(np.maximum(arr, arm))
+
+
+def fix_sleeve_halo(result, original, model_parse, ring_px=30, feather=5,
+                    sleeve_color=None, mask=None, band_px=36, inner_px=24,
+                    keypoints=None):
+    """把袖缘残留的浅蓝/薄荷/发白光晕替换为袖子主色。
+
+    光晕来源：重绘 mask 只覆盖到服装轮廓附近，模型在袖缘把服装与白底混合，
+    生成一圈偏冷或近白的浅色"发光边"；原人物上衣的浅色边也会残留在轮廓外。
+    因此检测范围分三部分：
+      - 重绘 mask 边界外 band_px、内 inner_px 的环带（偏冷/薄荷色光晕）；
+      - 同一环带内侧 30px（近白发光边，仅限袖子区域）；
+      - 手臂解析区域外扩 ring_px（短袖裸露手臂旁的袖口残色）。
+    近白发光边只在肩-肘-腕胶囊范围内处理，避免把白色衣身/白色下摆染成袖色。
+    最后按袖子主色重着色，保留原有明暗褶皱。
+    """
+    if model_parse is None:
+        return result
+    res = np.asarray(result.convert("RGB"), dtype=np.float32)
+    h, w = res.shape[:2]
+    pa = _parse_array(model_parse, (w, h))
+
+    region = np.zeros((h, w), dtype=bool)
+    region_near = np.zeros((h, w), dtype=bool)
+    if mask is not None:
+        m = np.array(mask.convert("L") if isinstance(mask, Image.Image) else mask)
+        if m.ndim == 3:
+            m = m[..., 0]
+        if m.shape != (h, w):
+            m = np.array(Image.fromarray((m > 127).astype(np.uint8) * 255).resize(
+                (w, h), Image.NEAREST))
+        m = m > 127
+        if m.any():
+            mu = m.astype(np.uint8)
+            k_out = cv2.getStructuringElement(
+                cv2.MORPH_ELLIPSE, (band_px * 2 + 1, band_px * 2 + 1))
+            k_in = cv2.getStructuringElement(
+                cv2.MORPH_ELLIPSE, (inner_px * 2 + 1, inner_px * 2 + 1))
+            k_near = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (61, 61))
+            outside = (cv2.dilate(mu, k_out) > 0) & ~m
+            region |= outside
+            region |= m & ~(cv2.erode(mu, k_in) > 0)
+            region_near |= outside
+            region_near |= m & ~(cv2.erode(mu, k_near) > 0)
+    arms = ((pa == 14) | (pa == 15)).astype(np.uint8)
+    if int(arms.sum()) >= 500:
+        k_ring = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
+                                           (ring_px * 2 + 1, ring_px * 2 + 1))
+        k_inner = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+        ring = (cv2.dilate(arms, k_ring) > 0) & ~(cv2.erode(arms, k_inner) > 0)
+        region |= ring & (pa != 0)
+    if not region.any():
+        return result
+
+    r = res[..., 0].astype(np.int32)
+    g = res[..., 1].astype(np.int32)
+    b = res[..., 2].astype(np.int32)
+    lum = res.mean(axis=2)
+    sat = res.max(axis=2) - res.min(axis=2)
+    # 光晕颜色分两类：
+    #   浅蓝/浅青——蓝多于红、带一点绿、绿不明显低于蓝（排除偏蓝的挂衣和纯白）；
+    #   薄荷绿——绿明显多于红和蓝（原人物薄荷色上衣的残留边）。
+    # 亮度和饱和度限制在中间区间，肤色/深色衣身/白墙/白条纹都不会命中。
+    cyan = (((b - r) >= 8) & ((g - r) >= 4) & ((g - b) >= -10) &
+            (lum > 140) & (lum < 240) & (sat < 75))
+    mint = (((g - r) >= 8) & ((g - b) >= 2) &
+            (lum > 120) & (lum < 245) & (sat < 75))
+    cool = cyan | mint
+    halo_cool = region & cool
+
+    # 优先使用服装预处理记录的袖子主色；没有时从生成结果袖内取样，
+    # 但如果袖内主要是皮肤（短袖/手臂裸露），就不做修复，避免把袖缘染成肤色。
+    if sleeve_color is not None:
+        sleeve_color = np.asarray(sleeve_color, dtype=np.float32)
+    elif int(arms.sum()) >= 500:
+        k_er = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+        inner = cv2.erode(arms, k_er) > 0
+        inner_px = res[inner & ~cool]
+        if inner_px.shape[0] < 100:
+            inner_px = res[inner]
+        if inner_px.shape[0] < 50:
+            return result
+        pr, pg, pb = inner_px[:, 0], inner_px[:, 1], inner_px[:, 2]
+        skin_like = (pr - pb > 18) & (pr - pg > 6)
+        if float(skin_like.mean()) > 0.5:
+            return result
+        sleeve_color = np.median(inner_px, axis=0)
+    else:
+        return result
+
+    # 近白发光边：只在袖区（肩-肘-腕连线胶囊）内处理；白色衣身/白色下摆
+    # 因不在胶囊内、或袖色本身接近白色而不会被染色。
+    halo_neutral = np.zeros((h, w), dtype=bool)
+    if float(sleeve_color.mean()) < 190:
+        sleeve_zone = None
+        if isinstance(keypoints, dict) and "pose_keypoints_2d" in keypoints:
+            pose = np.array(keypoints["pose_keypoints_2d"],
+                            dtype=np.float32).reshape((-1, 2))
+            pose = pose * np.array([w / 384.0, h / 512.0], dtype=np.float32)
+            geom = np.zeros((h, w), dtype=np.uint8)
+            for si, ei, wi in ((2, 3, 4), (5, 6, 7)):
+                pts = [pose[i] for i in (si, ei, wi)
+                       if pose[i][0] > 1 and pose[i][1] > 1]
+                if len(pts) >= 2:
+                    length = float(np.hypot(*(pts[-1] - pts[0])))
+                    thick = int(max(50, 0.35 * length))
+                    for a, bb in zip(pts[:-1], pts[1:]):
+                        cv2.line(geom, tuple(np.int32(a)), tuple(np.int32(bb)),
+                                 255, thick)
+            geom = cv2.dilate(geom, cv2.getStructuringElement(
+                cv2.MORPH_ELLIPSE, (41, 41)))
+            sleeve_zone = geom > 0
+        neutral = (lum >= 190) & (sat <= 32)
+        if sleeve_zone is not None:
+            halo_neutral = region_near & neutral & sleeve_zone
+
+    # 目标色：袖子主色按光晕亮度做明暗调制，保留原有褶皱起伏。
+    # 近白发光边只在“向衣身内侧偏移处仍属于衣身”时处理，避免在袖口/肩部
+    # 采样落到背景、皮肤上时补出一块纯色。
+    ref_lum = float(np.median(lum[halo_cool])) if halo_cool.any() else 128.0
+    shade = np.clip(lum / (ref_lum or 1.0), 0.78, 1.22)
+    fallback = np.clip(sleeve_color[None, None, :] * shade[..., None], 0, 255)
+    target = fallback
+    ok = np.zeros((h, w), dtype=bool)
+    if mask is not None and m.any():
+        cols = np.where(m.any(axis=0))[0]
+        xc = int(np.median(cols))
+        xs = np.arange(w)
+        # 由近到远检查内侧采样点是否落在衣身内：肩部/袖口较窄，先看 20px 处，
+        # 落在背景/皮肤上时再退到更远处；采不到衣身的位置不处理近白发光边。
+        for shift in (20, 28, band_px + 8):
+            idx = np.clip(xs + np.where(xs < xc, shift, -shift), 0, w - 1)
+            col = res[:, idx, :]
+            good = m[:, idx]
+            ir, ig, ib = col[..., 0], col[..., 1], col[..., 2]
+            good &= ~((ir - ib > 30) & (ir - ig > 12))   # 皮肤
+            good &= col.min(axis=2) < 244                 # 纯白背景
+            ok |= good
+
+    halo = halo_cool | (halo_neutral & ok)
+    if int(halo.sum()) < 200:
+        return result
+    alpha = cv2.GaussianBlur((halo * 255).astype(np.uint8),
+                             (feather * 2 + 1, feather * 2 + 1), 0)
+    alpha = (alpha.astype(np.float32) / 255.0)[..., None]
+    out = np.clip(res * (1.0 - alpha) + target * alpha, 0, 255).astype(np.uint8)
+    print(f"[postprocess] 袖缘光晕修复：{int(halo.sum())} px，"
+          f"目标色 RGB=({int(sleeve_color[0])},{int(sleeve_color[1])},{int(sleeve_color[2])})")
+    return Image.fromarray(out)
+
+
 def finalize_result(result, original, mask, model_type, coverage, garment,
-                    model_parse, keypoints=None, inner_top=None):
+                    model_parse, keypoints=None, inner_top=None, open_front=False,
+                    sleeve_color=None):
     """统一收尾：DC 灰雾修复 → 袖子颜色修复 → 露肤修复 → 身份/背景保持。
 
     :param inner_top: 服装图前襟之间内搭的颜色（RGB），由服装预处理记录；有时露出的
                       胸口皮肤补成内搭，没有时补成衣身布料使前襟闭合。
+    :param open_front: 服装是否为敞开款式；只有敞开款才做领口露肤修复，
+                       圆领 T 恤/卫衣不触发，避免在领口补出硬边色块。
     """
     if model_type == "dc":
         result = fix_dc_gray_veil(result, original, mask)
@@ -1185,8 +1380,15 @@ def finalize_result(result, original, mask, model_type, coverage, garment,
     if model_type == "hd" and SLEEVE_COLOR_FIX:
         result = fix_bright_sleeves(result, garment, mask, model_parse,
                                     keypoints=keypoints)
-    # 上装：模型把敞开领口的内部画成皮肤时，补成内搭或衣身纹理
-    if model_type == "hd" and CLOSE_EXPOSED_CHEST and coverage in ("upper", "thigh"):
+    # 上装：只有敞开款式才修复领口露肤；圆领 T 恤的领口皮肤是正常的，
+    # 强行补一块衣身会在领口留下硬边色块。
+    if model_type == "hd" and CLOSE_EXPOSED_CHEST and open_front and coverage in ("upper", "thigh"):
         result, _ = close_exposed_chest(result, original, mask, model_parse,
                                         keypoints=keypoints, inner_top=inner_top)
-    return preserve_identity(original, result, mask, dilate=0, feather=6)
+    out = preserve_identity(original, result, mask, dilate=0, feather=6)
+    # 身份保持会在袖缘把原图浅色内搭混回来，因此光晕修复放在最后一步
+    if model_type == "hd" and coverage in ("upper", "thigh"):
+        out = fix_sleeve_halo(out, original, model_parse,
+                              sleeve_color=sleeve_color, mask=mask,
+                              keypoints=keypoints)
+    return out

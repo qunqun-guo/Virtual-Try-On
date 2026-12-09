@@ -87,6 +87,7 @@ from postprocess import (select_best, exclude_hand_regions,
                          exclude_parse_regions, expand_mask_by_color,
                          clip_mask_to_human,
                          repaint_sleeves, finalize_result,
+                         expand_sleeve_mask,
                          extend_coat_hem, assess_quality)  # noqa: E402
 from person_cutout import (prepare_tryon_person, clamp_mask_to_person,
                            restore_background)  # noqa: E402
@@ -219,6 +220,11 @@ def _prepare_garm(garm_img, auto_preprocess):
     inner_top = (getattr(img, "info", {}) or {}).get("inner_top")
     if inner_top:
         garm.info["inner_top"] = list(inner_top)
+    garm.info["open_front"] = bool(
+        (getattr(img, "info", {}) or {}).get("open_front", False))
+    sleeve_color = (getattr(img, "info", {}) or {}).get("sleeve_color")
+    if sleeve_color:
+        garm.info["sleeve_color"] = list(sleeve_color)
     return garm
 
 
@@ -346,6 +352,12 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
                 hem_ratio=mask_hem, coverage=coverage,
             )
             mask = mask.resize((768, 1024), Image.NEAREST)
+            # 原毛衣在袖子外缘常残留一圈没被重绘的像素，形成薄荷绿光晕；
+            # mask 向外扩 3px 覆盖这圈边缘（随后仍会挖掉手部、裁到人物轮廓内）。
+            mask = Image.fromarray(cv2.dilate(
+                np.array(mask), np.ones((7, 7), np.uint8)))
+            # 袖子外缘再按手臂解析多扩 9px，覆盖原内搭残留的薄荷绿光晕
+            mask = expand_sleeve_mask(mask, model_parse, px=9)
             # 手部保持（始终开启）：用腕关键点沿前臂方向定向挖掉手掌重绘区，
             # 避免扩散模型重绘导致手部变形。parsing 常把手误判进重绘区把手画坏，
             # 用关键点定位更可靠；椭圆只挖手掌、不侵吞袖子/躯干。
@@ -444,6 +456,8 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
                     local_best, vton, local_mask, model_type, coverage, garm,
                     model_parse, keypoints=keypoints,
                     inner_top=(getattr(garm, "info", {}) or {}).get("inner_top"),
+                    open_front=bool((getattr(garm, "info", {}) or {}).get("open_front", False)),
+                    sleeve_color=(getattr(garm, "info", {}) or {}).get("sleeve_color"),
                 )
                 # 生成后把原背景加回来：人物轮廓 ∪ 服装重绘区取生成图，其余取原图
                 local_best = restore_background(

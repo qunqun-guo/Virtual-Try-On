@@ -10,6 +10,8 @@ import sys
 import traceback
 import torch
 from PIL import Image, ImageOps, ImageChops
+import cv2
+import numpy as np
 
 from utils_ootd import get_mask_location, get_long_coat_pose, COVERAGE_UPPER
 from preprocess_garment import GARMENT_PRESETS, get_garment_preset
@@ -23,7 +25,8 @@ sys.path.insert(0, str(EXT_DIR))
 from postprocess import (exclude_hand_regions, exclude_parse_regions,
                          expand_mask_by_color, clip_mask_to_human, select_best,
                          repaint_sleeves,
-                         finalize_result, extend_coat_hem, assess_quality)  # noqa: E402
+                         finalize_result, extend_coat_hem, assess_quality,
+                         expand_sleeve_mask)  # noqa: E402
 from person_cutout import (prepare_tryon_person, clamp_mask_to_person,
                            restore_background)  # noqa: E402
 
@@ -128,6 +131,11 @@ def _prepare_garm(garm_img_path, auto_preprocess):
     inner_top = (getattr(img, "info", {}) or {}).get("inner_top")
     if inner_top:
         garm.info["inner_top"] = list(inner_top)
+    garm.info["open_front"] = bool(
+        (getattr(img, "info", {}) or {}).get("open_front", False))
+    sleeve_color = (getattr(img, "info", {}) or {}).get("sleeve_color")
+    if sleeve_color:
+        garm.info["sleeve_color"] = list(sleeve_color)
     return garm
 
 
@@ -169,6 +177,10 @@ def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed,
             mask, _ = get_mask_location(model_type, category_dict_utils[category], model_parse, keypoints,
                                        hem_ratio=mask_hem, coverage=coverage)
             mask = mask.resize((768, 1024), Image.NEAREST)
+            # 向外扩 3px 覆盖原毛衣在袖口外缘残留的光晕
+            mask = Image.fromarray(cv2.dilate(
+                np.array(mask), np.ones((7, 7), np.uint8)))
+            mask = expand_sleeve_mask(mask, model_parse, px=9)
             # 与插件后端一致：手部精确保护、固定区域保护、同色上衣扩展
             mask = exclude_hand_regions(mask, keypoints, image=vton_img)
             mask = exclude_parse_regions(mask, model_parse)
@@ -237,6 +249,8 @@ def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed,
                     cur, vton_img, cur_mask, model_type, coverage, garm_img,
                     model_parse, keypoints=keypoints,
                     inner_top=(getattr(garm_img, "info", {}) or {}).get("inner_top"),
+                    open_front=bool((getattr(garm_img, "info", {}) or {}).get("open_front", False)),
+                    sleeve_color=(getattr(garm_img, "info", {}) or {}).get("sleeve_color"),
                 )
                 # 生成后把原背景加回来
                 cur = restore_background(
@@ -305,6 +319,10 @@ def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, se
             mask, _ = get_mask_location(model_type, category_dict_utils[category], model_parse, keypoints,
                                        hem_ratio=hem_ratio, coverage=coverage)
             mask = mask.resize((768, 1024), Image.NEAREST)
+            # 向外扩 3px 覆盖原毛衣在袖口外缘残留的光晕
+            mask = Image.fromarray(cv2.dilate(
+                np.array(mask), np.ones((7, 7), np.uint8)))
+            mask = expand_sleeve_mask(mask, model_parse, px=9)
             mask = exclude_hand_regions(mask, keypoints)
             mask = exclude_parse_regions(mask, model_parse)
             mask = expand_mask_by_color(mask, vton_img, model_parse)
@@ -338,6 +356,8 @@ def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, se
                 best, vton_img, mask, model_type, coverage, garm_img,
                 model_parse, keypoints=keypoints,
                 inner_top=(getattr(garm_img, "info", {}) or {}).get("inner_top"),
+                open_front=bool((getattr(garm_img, "info", {}) or {}).get("open_front", False)),
+                sleeve_color=(getattr(garm_img, "info", {}) or {}).get("sleeve_color"),
             )
             # 生成后把原背景加回来
             best = restore_background(

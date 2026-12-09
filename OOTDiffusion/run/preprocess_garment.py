@@ -264,7 +264,7 @@ def _group_mask(region, close_px=15):
     return cv2.dilate(region.astype(np.uint8), k) > 0
 
 
-def _fill_placket_gap(rgba, max_gap_ratio=0.25, min_depth_ratio=0.15,
+def _fill_placket_gap(rgba, max_gap_ratio=0.12, min_depth_ratio=0.30,
                       side_px_ratio=0.02, side_min_px=6, min_area_ratio=0.004,
                       seam_blur=1.5):
     """补上敞开摆放的两片前襟之间的镂空（透明缝隙）。
@@ -279,6 +279,7 @@ def _fill_placket_gap(rgba, max_gap_ratio=0.25, min_depth_ratio=0.15,
     保留正常的领口。
     """
     alpha = np.array(rgba.getchannel("A"))
+    rgba.info["open_front"] = False
     sil = alpha > 180  # 实心布料；半透明像素多出现在缝隙边缘，也视为待补
     if int(sil.sum()) < 100:
         return rgba, 0.0
@@ -288,6 +289,8 @@ def _fill_placket_gap(rgba, max_gap_ratio=0.25, min_depth_ratio=0.15,
     d = max(side_min_px, int(round(side_px_ratio * gw)))
     max_gap = max(4, int(max_gap_ratio * gw))
     y_start = y0 + int(min_depth_ratio * gh)
+    gar_cx = 0.5 * (x0 + x1)
+    max_center_off = 0.18 * gw
 
     fill = np.zeros(sil.shape, dtype=bool)
     for y in range(y_start, y1 + 1):
@@ -303,6 +306,9 @@ def _fill_placket_gap(rgba, max_gap_ratio=0.25, min_depth_ratio=0.15,
             b = x - 1
             if b - a + 1 > max_gap:
                 continue
+            # 只处理位于衣身中轴附近的窄缝；印花内部浅色空洞通常偏离中轴或很宽
+            if abs(0.5 * (a + b) - gar_cx) > max_center_off:
+                continue
             left = sil[y, max(0, a - d):a]
             right = sil[y, b + 1:min(sil.shape[1], b + 1 + d)]
             if len(left) and len(right) and left.mean() >= 0.9 and right.mean() >= 0.9:
@@ -317,12 +323,20 @@ def _fill_placket_gap(rgba, max_gap_ratio=0.25, min_depth_ratio=0.15,
         fill.astype(np.uint8), connectivity=8)
     keep = np.zeros_like(fill)
     for i in range(1, num):
-        if int(stats[i, cv2.CC_STAT_AREA]) >= min_area_ratio * float(sil.sum()):
-            keep |= labels == i
+        area_i = int(stats[i, cv2.CC_STAT_AREA])
+        if area_i < min_area_ratio * float(sil.sum()):
+            continue
+        top_i = int(stats[i, cv2.CC_STAT_TOP])
+        bottom_i = top_i + int(stats[i, cv2.CC_STAT_HEIGHT]) - 1
+        # 门襟缝隙应从领口附近一直延伸到衣摆；印花内部的局部空洞通常落在中段
+        if top_i > y0 + 0.35 * gh or bottom_i < y0 + 0.55 * gh:
+            continue
+        keep |= labels == i
     fill = keep
     ratio = float(fill.sum()) / float(sil.sum())
     if ratio <= 0.0:
         return rgba, 0.0
+    rgba.info["open_front"] = bool(ratio >= 0.02)
 
     rgb = np.array(rgba.convert("RGB"))
     fabric_color = np.median(rgb[sil], axis=0)
@@ -394,6 +408,7 @@ def _fill_placket_gap(rgba, max_gap_ratio=0.25, min_depth_ratio=0.15,
         res.info["inner_top"] = [float(v) for v in top]
     res.info.update({k: v for k, v in (getattr(rgba, "info", {}) or {}).items()
                      if k != "inner_top" or top is None})
+    res.info["open_front"] = True
     print(f"[preprocess] 补门襟缝隙：{int(fill.sum())} px（占轮廓 {ratio*100:.1f}%），"
           f"缝隙原色 {'内搭 ' + str(top.astype(int).tolist()) if top is not None else '非内搭'}")
     return res, ratio
@@ -493,7 +508,7 @@ def _fill_inner_lining(rgba, min_area_ratio=0.004, lum_lo=88.0, lum_hi=190.0,
 
 
 def _soften_white_graphics(rgba, delta=70.0, sat_max=45.0, keep_hint=0.15,
-                           inpaint_radius=7, max_ratio=0.25):
+                           inpaint_radius=7, max_ratio=0.10):
     """把深色服装上明显偏亮、低饱和的区域压回布料色，避免模型把它放大成白斑。
 
     扩散模型的服装编码器分辨率低，腋袖上的一段白色手写体无法还原，会被糊成
@@ -524,6 +539,23 @@ def _soften_white_graphics(rgba, delta=70.0, sat_max=45.0, keep_hint=0.15,
     ratio = float(bright.sum()) / area_total
     if ratio < 0.002 or ratio > max_ratio:
         return rgba, 0.0
+
+    # 保护条纹、字母、印花：这类图案由多个细长/分散连通域组成，或被压暗后
+    # 会直接消失。只有"单块面积很小的高光/白斑"才值得 inpaint。
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(
+        bright.astype(np.uint8), connectivity=8)
+    n_comp = max(0, num - 1)
+    if n_comp >= 4:
+        print(f"[preprocess] 跳过压暗高亮区：检测到 {n_comp} 个亮块，疑似条纹/文字图案")
+        return rgba, 0.0
+    H, W = bright.shape
+    for i in range(1, num):
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        long_side, short_side = max(bw, bh), max(1, min(bw, bh))
+        if long_side / float(short_side) > 5.0 and long_side > 0.25 * max(H, W):
+            print("[preprocess] 跳过压暗高亮区：检测到细长亮条，疑似条纹")
+            return rgba, 0.0
 
     src = np.array(rgba.convert("RGB"))
     patched = cv2.inpaint(src, bright.astype(np.uint8) * 255,
@@ -572,15 +604,48 @@ def _remove_large_offcolor_objects(rgba, dominant, min_ratio=0.02):
     total = int((alpha > 0).sum())
     if total < 100:
         return rgba
+    ys_a, xs_a = np.where(alpha > 0)
+    gy0, gy1 = int(ys_a.min()), int(ys_a.max())
+    gx0, gx1 = int(xs_a.min()), int(xs_a.max())
+    gwh, ghh = max(1, gx1 - gx0 + 1), max(1, gy1 - gy0 + 1)
 
     dist = np.linalg.norm(rgb - np.asarray(dominant, dtype=np.int16)[None, None, :], axis=2)
     far = ((dist > 80) & (alpha > 0)).astype(np.uint8)
-    num, labels, stats, _ = cv2.connectedComponentsWithStats(far, 8)
+    # 衣身主色连通域：用于判断异色块是否与衣身"宽连接"（插肩袖、罗纹领口）
+    fabric_main = ((dist <= 60) & (alpha > 0)).astype(np.uint8)
+    fnum, flabels, fstats, _ = cv2.connectedComponentsWithStats(fabric_main, 8)
+    if fnum > 1:
+        fidx = 1 + int(np.argmax(fstats[1:, cv2.CC_STAT_AREA]))
+        fabric_main = (flabels == fidx).astype(np.uint8)
+    num, labels, stats, cents = cv2.connectedComponentsWithStats(far, 8)
     removed = 0
+    kept = 0
     for i in range(1, num):
-        if int(stats[i, cv2.CC_STAT_AREA]) <= total * min_ratio:
+        area_i = int(stats[i, cv2.CC_STAT_AREA])
+        if area_i <= total * min_ratio:
             continue
-        comp = (labels == i).astype(np.uint8)
+        comp_bool = labels == i
+        # 与衣身宽连接 >> 是衣服本身的撞色部件（插肩袖、撞色领口/罗纹），必须保留。
+        # 用形态学开运算判断连接宽度：细绳/提手会被断开，真实拼色接缝不会。
+        joint = (comp_bool | (fabric_main > 0)).astype(np.uint8)
+        opened = cv2.morphologyEx(
+            joint, cv2.MORPH_OPEN,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+        n2, lab2, _, _ = cv2.connectedComponentsWithStats(opened, 8)
+        comp_labels = set(np.unique(lab2[comp_bool])) - {0}
+        fabric_labels = set(np.unique(lab2[fabric_main > 0])) - {0}
+        if comp_labels & fabric_labels:
+            cx, cy = float(cents[i][0]), float(cents[i][1])
+            # 与衣身宽连接，但位于左下/右下角且面积很小：多为挂拍道具/吊牌，
+            # 仍按外围杂物删除；插肩袖、撞色领口不会落在右下角。
+            peripheral_prop = (
+                area_i < total * 0.08 and cy > gy0 + 0.72 * ghh and
+                (cx < gx0 + 0.20 * gwh or cx > gx1 - 0.20 * gwh)
+            )
+            if not peripheral_prop:
+                kept += 1
+                continue
+        comp = comp_bool.astype(np.uint8)
         # 填掉购物袋内部白色 logo 文字等空洞，再向外扩一点吃掉阴影/描边
         comp = cv2.morphologyEx(comp, cv2.MORPH_CLOSE,
                                 cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
@@ -628,9 +693,158 @@ def _remove_large_offcolor_objects(rgba, dominant, min_ratio=0.02):
             alpha[outside] = 0
             removed += int(outside.sum())
 
-    print(f"[preprocess] 白色服装：剔除大型无关物体 {removed} px（购物袋/赠品等）")
+    print(f"[preprocess] 白色服装：剔除大型无关物体 {removed} px"
+          f"（购物袋/赠品等），保留宽连接撞色部件 {kept} 个")
     out = rgba.copy()
     out.putalpha(Image.fromarray(alpha, "L"))
+    return out
+
+
+def _remove_hangtags(rgba, min_area_ratio=0.0005, max_area_ratio=0.02):
+    """擦掉挂在领口/肩部边缘的小块高饱和吊牌。
+
+    吊牌通常用细绳连着领口，与衣身属于同一连通域，最大连通域清理删不掉；
+    它的特征是：面积很小、颜色饱和度高、形状紧凑、位于服装上缘且靠两侧边缘。
+    衣身中央的印花、撞色插肩袖（面积大）不会被选中。
+    """
+    rgb = np.array(rgba.convert("RGB"))
+    alpha = np.array(rgba.getchannel("A"))
+    total = int((alpha > 0).sum())
+    if total < 100:
+        return rgba
+    ys, xs = np.where(alpha > 0)
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+    gw, gh = max(1, x1 - x0 + 1), max(1, y1 - y0 + 1)
+
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    sat, val = hsv[..., 1].astype(np.int32), hsv[..., 2].astype(np.int32)
+    high = ((sat >= 70) & (val >= 45) & (alpha > 0)).astype(np.uint8)
+    num, labels, stats, cents = cv2.connectedComponentsWithStats(high, 8)
+    removed = 0
+    rgb_out = rgb.copy()
+    for i in range(1, num):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area < total * min_area_ratio or area > total * max_area_ratio:
+            continue
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if bw <= 0 or bh <= 0 or area / float(bw * bh) < 0.25:
+            continue  # 细绳/长条不按吊牌处理
+        cx, cy = float(cents[i][0]), float(cents[i][1])
+        if cy > y0 + 0.30 * gh:
+            continue  # 只处理领口/肩部上缘
+        if x0 + 0.40 * gw < cx < x1 - 0.40 * gw:
+            continue  # 只处理靠两侧边缘的吊牌，避免误删胸前印花
+        comp = (labels == i).astype(np.uint8)
+        comp = cv2.dilate(comp, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
+        ring = (cv2.dilate(comp.astype(np.uint8),
+                           cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))) > 0)
+        ring &= ~comp & (alpha > 0)
+        if int(ring.sum()) >= 20:
+            rgb_out[comp] = np.median(rgb[ring], axis=0).astype(np.uint8)
+        else:
+            rgb_out[comp] = np.median(rgb[alpha > 0], axis=0).astype(np.uint8)
+        removed += int(comp.sum())
+
+    if removed == 0:
+        return rgba
+    out = Image.fromarray(rgb_out).convert("RGBA")
+    out.putalpha(Image.fromarray(alpha, "L"))
+    print(f"[preprocess] 去除领口吊牌/高饱和小色块 {removed} px（用周围布料颜色回填）")
+    return out
+
+
+def _remove_small_outside_colors(rgba, dominant, min_area_ratio=0.0002,
+                                 max_area_ratio=0.02):
+    """删除落在衣身轮廓之外的小块高饱和内容（促销文字、外挂吊牌、领标等）。
+
+    这类小色块常通过细绳/阴影与衣身连成同一 alpha 连通域，最大连通域删不掉；
+    它们又不在衣身主色凸包内，与衣服本身的印花、插肩袖有明确区别。
+    落在轮廓外的直接擦除 alpha，避免被服装编码器当成衣服图案。
+    """
+    rgb = np.array(rgba.convert("RGB"))
+    alpha = np.array(rgba.getchannel("A"))
+    total = int((alpha > 0).sum())
+    if total < 200:
+        return rgba
+
+    dist = np.linalg.norm(
+        rgb.astype(np.int16) - np.asarray(dominant, dtype=np.int16)[None, None, :],
+        axis=2)
+    fabric = ((dist <= 60) & (alpha > 0)).astype(np.uint8)
+    fnum, flabels, fstats, _ = cv2.connectedComponentsWithStats(fabric, 8)
+    if fnum <= 1:
+        return rgba
+    fidx = 1 + int(np.argmax(fstats[1:, cv2.CC_STAT_AREA]))
+    fys, fxs = np.where(flabels == fidx)
+    if len(fxs) < 50:
+        return rgba
+    hull = cv2.convexHull(np.stack([fxs, fys], axis=1).astype(np.int32))
+    hull_mask = np.zeros_like(alpha, dtype=np.uint8)
+    cv2.fillPoly(hull_mask, [hull], 255)
+    hull_mask = cv2.dilate(hull_mask,
+                           cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))) > 0
+
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    sat, val = hsv[..., 1].astype(np.int32), hsv[..., 2].astype(np.int32)
+    high = ((sat >= 60) & (val >= 35) & (alpha > 0)).astype(np.uint8)
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(high, 8)
+    ays, axs = np.where(alpha > 0)
+    ax0, ax1 = int(axs.min()), int(axs.max())
+    aw = max(1, ax1 - ax0 + 1)
+    # 逐行统计主色布料的左右边界：用于判断小色块是否落在衣身轮廓之外
+    h, w = alpha.shape
+    row_min = np.full(h, w, dtype=np.int32)
+    row_max = np.full(h, -1, dtype=np.int32)
+    for yy in range(h):
+        xr = np.where((dist[yy] <= 60) & (alpha[yy] > 0))[0]
+        if len(xr):
+            row_min[yy], row_max[yy] = int(xr[0]), int(xr[-1])
+
+    removed = 0
+    recolored = 0
+    for i in range(1, num):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area < total * min_area_ratio or area > total * max_area_ratio:
+            continue
+        comp = labels == i
+        inside_ratio = float((comp & hull_mask).sum()) / max(area, 1)
+        ys_c, xs_c = np.where(comp)
+        if len(xs_c):
+            row_outside = float(((xs_c < row_min[ys_c] - 2) |
+                                 (xs_c > row_max[ys_c] + 2)).mean())
+        else:
+            row_outside = 0.0
+        if inside_ratio >= 0.50 and row_outside < 0.30:
+            # 小面积、位于左右边缘的高饱和内容，多为外挂吊牌/促销文字
+            cx = float(stats[i, cv2.CC_STAT_LEFT] +
+                       0.5 * stats[i, cv2.CC_STAT_WIDTH])
+            edge_band = (cx < ax0 + 0.18 * aw) or (cx > ax1 - 0.18 * aw)
+            if not (edge_band and area < total * 0.012):
+                continue  # 基本落在衣身范围内，属于印花/图案
+        if inside_ratio >= 0.50:
+            # 大部分压在衣服上：用周围布料颜色连蓝色描边一起回填，保留袖子边缘完整
+            comp_fill = cv2.dilate(
+                comp.astype(np.uint8),
+                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))) > 0
+            ring = (cv2.dilate(comp_fill.astype(np.uint8),
+                               cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 0)
+            ring &= ~comp_fill & (alpha > 0)
+            if int(ring.sum()) >= 20:
+                rgb[comp_fill] = np.median(rgb[ring], axis=0).astype(np.uint8)
+                recolored += 1
+            continue
+        del_mask = cv2.dilate(
+            comp.astype(np.uint8),
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
+        alpha[del_mask] = 0
+        removed += 1
+
+    if removed == 0 and recolored == 0:
+        return rgba
+    out = Image.fromarray(rgb).convert("RGBA")
+    out.putalpha(Image.fromarray(alpha, "L"))
+    print(f"[preprocess] 清理衣身外小色块：删除 {removed} 个、回填 {recolored} 个")
     return out
 
 
@@ -676,6 +890,10 @@ def preprocess_garment_image(img, target_size=(768, 1024), bg_color=None,
     white_garment = _is_white_garment(dominant)
     if white_garment:
         cut = _remove_large_offcolor_objects(cut, dominant)
+    # 吊牌/领口小色块：细绳连接，最大连通域删不掉，单独按位置与饱和度识别
+    cut = _remove_hangtags(cut)
+    cut = _remove_small_outside_colors(cut, dominant)
+    cut = _keep_largest_component(cut)
     chosen_bg = bg_color if bg_color is not None else (
         GARMENT_GRAY_BG if white_garment else MODEL_BG)
     print(f"[preprocess] 服装主色 RGB={tuple(int(v) for v in dominant)}，"
@@ -716,6 +934,19 @@ def preprocess_garment_image(img, target_size=(768, 1024), bg_color=None,
     inner_top = (getattr(cut, "info", {}) or {}).get("inner_top")
     if inner_top:
         result.info["inner_top"] = list(inner_top)
+    result.info["open_front"] = bool((getattr(cut, "info", {}) or {}).get("open_front", False))
+    # 袖子主色：取服装左右两侧的布料中位色，供后处理修复袖缘光晕使用。
+    # 头部/中间躯干不参与，避免把白色衣身或印花当成袖子颜色。
+    cut_rgb = np.array(cut.convert("RGB"))
+    cut_a = np.array(cut.getchannel("A"))
+    cys, cxs = np.where(cut_a > 0)
+    if len(cxs) >= 200:
+        cx0, cx1 = int(cxs.min()), int(cxs.max())
+        cw = max(1, cx1 - cx0 + 1)
+        lateral = (cxs < cx0 + 0.22 * cw) | (cxs > cx1 - 0.22 * cw)
+        side_px = cut_rgb[cys[lateral], cxs[lateral]]
+        if len(side_px) >= 50:
+            result.info["sleeve_color"] = [int(v) for v in np.median(side_px, axis=0)]
     return result
 
 
