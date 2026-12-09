@@ -20,20 +20,17 @@ GET  /docs          FastAPI 自动文档（可在线调试）
 POST /api/tryon     虚拟试穿（multipart/form-data）
     model_image : 模特图（必填）
     cloth_image : 服装图（必填）
-    category    : Upper-body | Lower-body | Dress （默认 Upper-body）
-    model_type  : auto | hd | dc （默认 auto：上装用 hd，其余用 dc）
-    garment_type: auto | short_jacket | shirt | long_coat | dress | bottom
-                  选择模板时自动套用类别、模型、遮盖范围、衣长、步数、引导强度与候选数；
-                  显式传入的 n_steps/image_scale/candidate_count/hem_ratio/coverage 优先。
-    coverage        : auto | upper | thigh | full | lower
-                      auto=按模板/类别推导；upper=只覆盖上半身（下摆参考髋）；
-                      thigh=长外套覆盖大腿（下摆参考膝）；full=连衣裙全身；lower=下装
-    n_steps         : int   推理步数（默认 25，与 Gradio 端一致）
-    image_scale     : float 引导强度（默认 1.5，与 Gradio 端一致）
-    auto_preprocess : bool  是否对服装图做去背景/去水印预处理（默认 true）
-    seed            : int   随机种子（默认 -1）
-    candidate_count : int   多种子候选数，>1 时按服装保留度选优（默认 1，耗时线性增加）
-    hem_ratio       : float | null 衣长比例（0.45-0.95）；upper 参考肩→髋，thigh 参考肩→膝
+    garment_type: tshirt | shirt | short_jacket | long_coat | dress | skirt | pants
+                  后端唯一数据源：由此派生 category/model_type/coverage/hem_ratio/
+                  candidate_count（固定 1）与预处理档位；auto 时回退旧参数逻辑。
+    model_type  : auto | hd | dc （默认 auto；选择服装类型后由类型决定，冲突自动纠正）
+    n_steps     : int   推理步数（默认随类型模板填充，可手动覆盖）
+    image_scale : float 引导强度（默认随类型模板填充，可手动覆盖）
+    auto_preprocess : bool  是否对服装图做去背景/去水印/按类型预处理（默认 true）
+    seed        : int   随机种子（默认 -1）
+    category / coverage / hem_ratio / candidate_count
+                : 旧字段，仅为兼容保留；选择服装类型时被模板覆盖。coverage 取值
+                  auto | upper | thigh | full | lower；hem_ratio 0.45-0.95
     注：身份/背景保持 + 边界羽化、手部区域保持均为【始终开启】，不提供关闭开关，
         确保每张图自动获得一致的观感优化。
 返回: {"image": "<base64 PNG>", "elapsed":..., "category":..., "model_type":...,
@@ -201,13 +198,16 @@ category_dict_utils = ["upper_body", "lower_body", "dresses"]
 _CATEGORY_MAP = {"Upper-body": 0, "Lower-body": 1, "Dress": 2}
 
 
-def _prepare_garm(garm_img, auto_preprocess):
-    """服装图预处理：开启时先做去背景/去水印，失败回退原图（不阻塞推理），与 gradio_ootd._prepare_garm 对齐。"""
+def _prepare_garm(garm_img, auto_preprocess, garment_type="auto"):
+    """服装图预处理：开启时先做去背景/去水印，失败回退原图（不阻塞推理），与 gradio_ootd._prepare_garm 对齐。
+
+    garment_type 决定预处理档位（是否闭合门襟、是否弱化白字、是否取样袖子主色）。
+    """
     img = garm_img
     if auto_preprocess:
         try:
             from preprocess_garment import preprocess_garment_image
-            img = preprocess_garment_image(img)
+            img = preprocess_garment_image(img, garment_type=garment_type)
         except Exception as e:
             print(f"[warn] 服装图预处理失败，使用原图: {e}")
     # 统一等比 letterbox 到 768x1024，避免直接 resize 拉伸服装比例；
@@ -301,7 +301,8 @@ def _derive_seeds(seed, count):
 
 def run_tryon(model_img, garm_img, category, model_type="dc",
               n_steps=25, image_scale=1.5, seed=-1, auto_preprocess=True,
-              candidate_count=1, hem_ratio=None, coverage=COVERAGE_UPPER):
+              candidate_count=1, hem_ratio=None, coverage=COVERAGE_UPPER,
+              garment_type="auto"):
     """
     执行一次虚拟试穿推理（后处理优化始终开启）。
 
@@ -320,7 +321,7 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
         _ensure_preprocess_loaded()
         _load_preprocess_gpu()
         with torch.no_grad():
-            garm = _prepare_garm(garm_img, auto_preprocess)
+            garm = _prepare_garm(garm_img, auto_preprocess, garment_type)
             if hem_ratio is None:
                 # 自动模式：按服装前景宽高比估计衣长；长外套使用肩→膝标尺
                 from preprocess_garment import estimate_hem_ratio
@@ -458,6 +459,7 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
                     inner_top=(getattr(garm, "info", {}) or {}).get("inner_top"),
                     open_front=bool((getattr(garm, "info", {}) or {}).get("open_front", False)),
                     sleeve_color=(getattr(garm, "info", {}) or {}).get("sleeve_color"),
+                    garment_type=garment_type,
                 )
                 # 生成后把原背景加回来：人物轮廓 ∪ 服装重绘区取生成图，其余取原图
                 local_best = restore_background(
@@ -562,25 +564,23 @@ def tryon(
     if cl is not None and cl.isdigit() and int(cl) > MAX_REQUEST_BYTES:
         raise HTTPException(413, f"请求体过大（{int(cl) // 1024 // 1024}MB > {MAX_REQUEST_BYTES // 1024 // 1024}MB 上限）")
 
-    # 服装类型模板：显式类型会锁定类别/模型与默认参数；auto 保持手动模式
+    # 服装类型：后端唯一数据源。7 类模板派生 category/model/coverage/hem_ratio/
+    # candidate_count（固定 1）；n_steps/image_scale 未传时用模板默认，前端可手动调整。
+    # 旧字段 category/coverage/hem_ratio/candidate_count 仍接收但被模板忽略。
     from preprocess_garment import get_garment_preset
     preset = get_garment_preset(garment_type)
     if garment_type != "auto" and preset is None:
         raise HTTPException(400, f"未知的 garment_type: {garment_type}")
     if preset:
         category = preset["category"]
-        if model_type == "auto":
-            model_type = preset["model_type"]
-        if coverage == "auto":
-            coverage = preset.get("coverage", COVERAGE_UPPER)
-        if hem_ratio is None:
-            hem_ratio = preset["hem_ratio"]
+        model_type = preset["model_type"]  # 类型决定模型，手动选择冲突时自动纠正
+        coverage = preset.get("coverage", COVERAGE_UPPER)
+        hem_ratio = preset["hem_ratio"]
+        candidate_count = preset["candidate_count"]
         if n_steps is None:
             n_steps = preset["n_steps"]
         if image_scale is None:
             image_scale = preset["image_scale"]
-        if candidate_count is None:
-            candidate_count = preset["candidate_count"]
 
     if category not in _CATEGORY_MAP:
         raise HTTPException(400, f"category 必须是 {list(_CATEGORY_MAP)}")
@@ -648,7 +648,8 @@ def tryon(
         try:
             result, meta = run_tryon(model_img, garm_img, category, model_type,
                                      n_steps, image_scale, seed, auto_preprocess,
-                                     candidate_count, hem_ratio, coverage)
+                                     candidate_count, hem_ratio, coverage,
+                                     garment_type)
         except GPUBusyError as e:
             raise HTTPException(429, str(e))
         except ValueError as e:

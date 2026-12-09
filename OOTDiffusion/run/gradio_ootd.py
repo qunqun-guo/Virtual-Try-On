@@ -112,13 +112,13 @@ category_dict = ['upperbody', 'lowerbody', 'dress']
 category_dict_utils = ['upper_body', 'lower_body', 'dresses']
 
 
-def _prepare_garm(garm_img_path, auto_preprocess):
-    """加载服装图；开启时先做去背景/去水印预处理，失败则回退到原始行为（不阻塞）。"""
+def _prepare_garm(garm_img_path, auto_preprocess, garment_type="auto"):
+    """加载服装图；开启时按服装类型档位做预处理，失败则回退到原始行为（不阻塞）。"""
     img = Image.open(garm_img_path)
     if auto_preprocess:
         try:
             from preprocess_garment import preprocess_garment_image
-            img = preprocess_garment_image(img)
+            img = preprocess_garment_image(img, garment_type=garment_type)
         except Exception as e:
             print(f"[warn] 服装图预处理失败，使用原图: {e}")
     # 统一等比 letterbox，避免直接 resize 拉伸服装比例；
@@ -153,7 +153,7 @@ def process_hd(vton_img, garm_img, n_samples, n_steps, image_scale, seed,
         _load_preprocess_gpu()
 
         with torch.no_grad():
-            garm_img = _prepare_garm(garm_img, auto_preprocess)
+            garm_img = _prepare_garm(garm_img, auto_preprocess, garment_type)
             if auto_hem:
                 from preprocess_garment import estimate_hem_ratio
                 hem_ratio = estimate_hem_ratio(garm_img, coverage=coverage)
@@ -305,7 +305,7 @@ def process_dc(vton_img, garm_img, category, n_samples, n_steps, image_scale, se
         ootd_model_dc = get_ootd_model('dc')
 
         with torch.no_grad():
-            garm_img = _prepare_garm(garm_img, auto_preprocess)
+            garm_img = _prepare_garm(garm_img, auto_preprocess, garment_type)
             if auto_hem and category == 0:
                 from preprocess_garment import estimate_hem_ratio
                 hem_ratio = estimate_hem_ratio(garm_img, coverage=coverage)
@@ -391,7 +391,7 @@ with block:
     with gr.Column():
         run_button = gr.Button(value="Run")
         garment_type_hd = gr.Dropdown(
-            label="服装类型模板（短外套/衬衫/长外套）",
+            label="服装类型模板（上装）",
             choices=[("自动（手动）", "auto")] + [
                 (p["label"], k) for k, p in GARMENT_PRESETS.items()
                 if p["category"] == "Upper-body"

@@ -1212,7 +1212,7 @@ def expand_sleeve_mask(mask, model_parse, px=9):
 
 def fix_sleeve_halo(result, original, model_parse, ring_px=30, feather=5,
                     sleeve_color=None, mask=None, band_px=36, inner_px=24,
-                    keypoints=None):
+                    keypoints=None, strong_halo=False):
     """把袖缘残留的浅蓝/薄荷/发白光晕替换为袖子主色。
 
     光晕来源：重绘 mask 只覆盖到服装轮廓附近，模型在袖缘把服装与白底混合，
@@ -1273,9 +1273,27 @@ def fix_sleeve_halo(result, original, model_parse, ring_px=30, feather=5,
     # 亮度和饱和度限制在中间区间，肤色/深色衣身/白墙/白条纹都不会命中。
     cyan = (((b - r) >= 8) & ((g - r) >= 4) & ((g - b) >= -10) &
             (lum > 140) & (lum < 240) & (sat < 75))
-    mint = (((g - r) >= 8) & ((g - b) >= 2) &
-            (lum > 120) & (lum < 245) & (sat < 75))
+    if strong_halo:
+        # T恤分支：原上衣是较鲜艳的薄荷绿/青色时，残留边饱和度会超过 75。
+        # 放宽饱和度上限，但仍要求绿色明显占优（肤色 R>G 不会命中）。
+        mint = (((g - r) >= 8) & ((g - b) >= 2) &
+                (lum > 110) & (lum < 250) & (sat < 115))
+    else:
+        mint = (((g - r) >= 8) & ((g - b) >= 2) &
+                (lum > 120) & (lum < 245) & (sat < 75))
     cool = cyan | mint
+    if strong_halo:
+        # T恤分支补充：偏青的深色残留（绿蓝都高于红）单靠颜色区间容易漏掉。
+        # 用原图同位置是否为绿色/青色上衣来判定：原图是绿青、结果也仍偏绿，
+        # 说明旧上衣从袖缘透了出来，一并按袖子主色重着色。
+        # 原图牛仔裤蓝多绿少、皮肤红大于绿，都不会命中。
+        org = np.asarray(original.convert("RGB"), dtype=np.int32)
+        if org.shape[:2] != (h, w):
+            org = np.asarray(original.convert("RGB").resize((w, h)), dtype=np.int32)
+        orig_green = (((org[..., 1] - org[..., 0]) >= 8) &
+                      ((org[..., 1] - org[..., 2]) >= -20))
+        res_green = (((g - r) >= 6) & ((g - b) >= -20))
+        cool = cool | (region & orig_green & res_green)
     halo_cool = region & cool
 
     # 优先使用服装预处理记录的袖子主色；没有时从生成结果袖内取样，
@@ -1361,7 +1379,7 @@ def fix_sleeve_halo(result, original, model_parse, ring_px=30, feather=5,
 
 def finalize_result(result, original, mask, model_type, coverage, garment,
                     model_parse, keypoints=None, inner_top=None, open_front=False,
-                    sleeve_color=None):
+                    sleeve_color=None, garment_type=None):
     """统一收尾：DC 灰雾修复 → 袖子颜色修复 → 露肤修复 → 身份/背景保持。
 
     :param inner_top: 服装图前襟之间内搭的颜色（RGB），由服装预处理记录；有时露出的
@@ -1390,5 +1408,6 @@ def finalize_result(result, original, mask, model_type, coverage, garment,
     if model_type == "hd" and coverage in ("upper", "thigh"):
         out = fix_sleeve_halo(out, original, model_parse,
                               sleeve_color=sleeve_color, mask=mask,
-                              keypoints=keypoints)
+                              keypoints=keypoints,
+                              strong_halo=(garment_type == "tshirt"))
     return out

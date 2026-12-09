@@ -59,45 +59,23 @@
 
       <div class="controls">
         <div class="field">
-          <label for="garmentType">服装类型（参数模板）</label>
+          <label for="garmentType">服装类型</label>
           <select id="garmentType">
-            <option value="auto" selected>自动（手动调参）</option>
+            <option value="tshirt" selected>T恤</option>
+            <option value="shirt">衬衫</option>
             <option value="short_jacket">短外套/夹克</option>
-            <option value="shirt">衬衫/T恤（常规上装）</option>
             <option value="long_coat">风衣/长外套</option>
             <option value="dress">连衣裙</option>
-            <option value="bottom">裤子/半身裙</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="controls">
-        <div class="field">
-          <label for="category">服装类别</label>
-          <select id="category">
-            <option value="Upper-body">上装 Upper-body</option>
-            <option value="Lower-body">下装 Lower-body</option>
-            <option value="Dress">连衣裙 Dress</option>
+            <option value="skirt">半身裙</option>
+            <option value="pants">裤子</option>
           </select>
         </div>
         <div class="field">
           <label for="modelType">模型</label>
           <select id="modelType">
-            <option value="auto" selected>自动（上装 HD / 其他 DC）</option>
+            <option value="auto" selected>自动</option>
             <option value="dc">全身 DC</option>
-            <option value="hd">半身 HD（仅上装）</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="controls">
-        <div class="field">
-          <label for="hemRatio">上装衣长（仅上装生效）</label>
-          <select id="hemRatio">
-            <option value="" selected>自动（按服装比例估计）</option>
-            <option value="0.58">短款（腰上，如夹克/短外套）</option>
-            <option value="0.72">常规（自然腰线）</option>
-            <option value="0.85">长款（过胯，如风衣/长衬衫）</option>
+            <option value="hd">半身 HD</option>
           </select>
         </div>
       </div>
@@ -105,7 +83,7 @@
       <div class="controls">
         <div class="field">
           <label for="steps"
-            >推理步数 <span id="stepsVal">25</span>
+            >推理步数 <span id="stepsVal">30</span>
             <button
               class="help-btn"
               type="button"
@@ -120,13 +98,13 @@
             id="steps"
             min="10"
             max="40"
-            value="25"
+            value="30"
             step="1"
           />
         </div>
         <div class="field">
           <label for="scale"
-            >引导强度 <span id="scaleVal">1.5</span>
+            >引导强度 <span id="scaleVal">2.0</span>
             <button
               class="help-btn"
               type="button"
@@ -141,24 +119,8 @@
             id="scale"
             min="1.0"
             max="5.0"
-            value="1.5"
+            value="2.0"
             step="0.1"
-          />
-        </div>
-      </div>
-
-      <div class="controls">
-        <div class="field">
-          <label for="candidateCount"
-            >候选数量 <span id="candidateVal">3</span></label
-          >
-          <input
-            type="range"
-            id="candidateCount"
-            min="1"
-            max="5"
-            value="3"
-            step="1"
           />
         </div>
       </div>

@@ -51,47 +51,119 @@ HEM_RATIO_LONG = 0.85
 # 长外套下摆参考肩→膝，0.75 约在大腿中部
 HEM_RATIO_THIGH = 0.75
 
-# 服装类型参数模板：统一约束 mask 衣长、推理步数、引导强度与候选数。
+# 服装类型参数模板：统一约束类别、模型、mask 衣长、推理步数、引导强度与候选数。
 # coverage 决定重绘区域：upper=只覆盖上半身；thigh=覆盖到大腿；full=连衣裙全身；lower=下装。
+# 后端为唯一数据源：前端只传 garment_type，其余参数由此派生（n_steps/image_scale 允许手动覆盖）。
 GARMENT_PRESETS = {
+    "tshirt": {
+        "label": "T恤",
+        "category": "Upper-body", "model_type": "hd", "coverage": "upper",
+        "hem_ratio": HEM_RATIO_LONG,
+        "n_steps": 30, "image_scale": 2.0, "candidate_count": 1,
+    },
+    "shirt": {
+        "label": "衬衫",
+        "category": "Upper-body", "model_type": "hd", "coverage": "upper",
+        "hem_ratio": HEM_RATIO_LONG,
+        "n_steps": 30, "image_scale": 2.0, "candidate_count": 1,
+    },
     "short_jacket": {
         "label": "短外套/夹克",
         "category": "Upper-body", "model_type": "hd", "coverage": "upper",
         "hem_ratio": HEM_RATIO_SHORT,
-        "n_steps": 30, "image_scale": 2.0, "candidate_count": 3,
-    },
-    "shirt": {
-        "label": "衬衫/T恤（常规上装）",
-        "category": "Upper-body", "model_type": "hd", "coverage": "upper",
-        "hem_ratio": HEM_RATIO_LONG,
-        "n_steps": 30, "image_scale": 2.0, "candidate_count": 3,
+        "n_steps": 30, "image_scale": 2.0, "candidate_count": 1,
     },
     "long_coat": {
         "label": "风衣/长外套",
         "category": "Upper-body", "model_type": "hd", "coverage": "thigh",
         "hem_ratio": HEM_RATIO_THIGH,
-        "n_steps": 35, "image_scale": 2.2, "candidate_count": 3,
+        "n_steps": 35, "image_scale": 2.2, "candidate_count": 1,
     },
     "dress": {
         "label": "连衣裙",
         "category": "Dress", "model_type": "dc", "coverage": "full",
         "hem_ratio": 0.95,
-        "n_steps": 30, "image_scale": 2.0, "candidate_count": 3,
+        "n_steps": 30, "image_scale": 2.0, "candidate_count": 1,
     },
-    "bottom": {
-        "label": "裤子/半身裙",
+    "skirt": {
+        "label": "半身裙",
         "category": "Lower-body", "model_type": "dc", "coverage": "lower",
         "hem_ratio": HEM_RATIO_NORMAL,
-        "n_steps": 30, "image_scale": 2.0, "candidate_count": 3,
+        "n_steps": 30, "image_scale": 2.0, "candidate_count": 1,
+    },
+    "pants": {
+        "label": "裤子",
+        "category": "Lower-body", "model_type": "dc", "coverage": "lower",
+        "hem_ratio": HEM_RATIO_NORMAL,
+        "n_steps": 30, "image_scale": 2.0, "candidate_count": 1,
     },
 }
+
+# 兼容旧字段：bottom 不再出现在前端，历史请求/旧脚本仍可用
+GARMENT_ALIASES = {"bottom": "pants"}
+
+# 按服装类型分档的预处理策略（后端唯一数据源）：
+#   close_placket     : 是否闭合敞开门襟（填平内衬/缝隙）
+#   soften_white_text : 是否弱化大块纯白文字/图案
+#   sleeve_color      : 是否记录袖子主色（供后处理修复袖缘光晕）
+#   sleeve_side_ratio : 取袖子主色时左右两侧取样带宽占比
+_LOWER_PROFILE = {
+    "close_placket": False, "soften_white_text": True,
+    "sleeve_color": False, "sleeve_side_ratio": 0.22,
+    "edge_highlight_fix": False,
+}
+# edge_highlight_fix：把贴着衣身轮廓的暖色/高光块回填成布料色，而不是直接删掉。
+# 仅 T恤分支开启：平铺 T 恤的袖面常有大面积阳光高光，旧逻辑会把高光当外围色块
+# 删除，在袖子上留下透明缺口（白底图上表现为一块白斑），模型据此画出破洞袖子。
+PREPROCESS_PROFILES = {
+    "tshirt": {
+        "close_placket": False, "soften_white_text": True,
+        "sleeve_color": True, "sleeve_side_ratio": 0.22,
+        "edge_highlight_fix": True,
+    },
+    "shirt": {
+        "close_placket": True, "soften_white_text": True,
+        "sleeve_color": True, "sleeve_side_ratio": 0.22,
+        "edge_highlight_fix": False,
+    },
+    "short_jacket": {
+        "close_placket": True, "soften_white_text": True,
+        "sleeve_color": True, "sleeve_side_ratio": 0.22,
+        "edge_highlight_fix": False,
+    },
+    "long_coat": {
+        "close_placket": True, "soften_white_text": True,
+        "sleeve_color": True, "sleeve_side_ratio": 0.22,
+        "edge_highlight_fix": False,
+    },
+    "dress": {
+        "close_placket": False, "soften_white_text": True,
+        "sleeve_color": True, "sleeve_side_ratio": 0.18,
+        "edge_highlight_fix": False,
+    },
+    "skirt": _LOWER_PROFILE,
+    "pants": _LOWER_PROFILE,
+}
+
+
+def _resolve_garment_key(name):
+    """把类型名规范化为 7 类主键；auto/未知返回 None。"""
+    if not name or name == "auto":
+        return None
+    name = GARMENT_ALIASES.get(name, name)
+    return name if name in GARMENT_PRESETS else None
 
 
 def get_garment_preset(name):
     """按名称取服装类型模板；auto/未知名称返回 None。"""
-    if not name or name == "auto":
-        return None
-    return GARMENT_PRESETS.get(name)
+    key = _resolve_garment_key(name)
+    return GARMENT_PRESETS[key] if key else None
+
+
+def get_preprocess_profile(name):
+    """按服装类型取预处理档位；auto/未知返回 None（沿用默认全开）。"""
+    key = _resolve_garment_key(name)
+    return PREPROCESS_PROFILES[key] if key else None
 
 
 def fit_to_canvas(img, target_size=MODEL_CANVAS, bg_color=MODEL_BG, margin=0):
@@ -755,7 +827,8 @@ def _remove_hangtags(rgba, min_area_ratio=0.0005, max_area_ratio=0.02):
 
 
 def _remove_small_outside_colors(rgba, dominant, min_area_ratio=0.0002,
-                                 max_area_ratio=0.02):
+                                 max_area_ratio=0.02,
+                                 edge_highlight_fix=False):
     """删除落在衣身轮廓之外的小块高饱和内容（促销文字、外挂吊牌、领标等）。
 
     这类小色块常通过细绳/阴影与衣身连成同一 alpha 连通域，最大连通域删不掉；
@@ -815,6 +888,16 @@ def _remove_small_outside_colors(rgba, dominant, min_area_ratio=0.0002,
                                  (xs_c > row_max[ys_c] + 2)).mean())
         else:
             row_outside = 0.0
+        if edge_highlight_fix:
+            # T恤分支：暖色、低饱和、不过暗的块是袖面受光/阴影（阳光直射、褶皱暗部），
+            # 属于服装本身。保留原像素，既不能删除（会在袖面挖出白洞），也不回填成平色块。
+            # 高饱和促销色块、深色文字水印仍走原有清理逻辑。
+            mean_rgb = rgb[comp].mean(axis=0)
+            warm = float(mean_rgb[0]) - float(mean_rgb[2]) >= 10
+            bright = float(mean_rgb.mean()) >= 100
+            low_sat = float(mean_rgb.max() - mean_rgb.min()) < 80
+            if warm and bright and low_sat:
+                continue
         if inside_ratio >= 0.50 and row_outside < 0.30:
             # 小面积、位于左右边缘的高饱和内容，多为外挂吊牌/促销文字
             cx = float(stats[i, cv2.CC_STAT_LEFT] +
@@ -850,9 +933,12 @@ def _remove_small_outside_colors(rgba, dominant, min_area_ratio=0.0002,
 
 def preprocess_garment_image(img, target_size=(768, 1024), bg_color=None,
                               margin=40, close_placket=True,
-                              soften_white_text=True):
+                              soften_white_text=True, garment_type=None):
     """
     对服装图做去背景 + 去除外围 logo/水印 + 按颜色选底 + 闭合门襟 + 白字弱化。
+
+    传入 garment_type 时按对应预处理档位覆盖 close_placket / soften_white_text /
+    袖子主色策略（T恤不闭门襟、下装不取样袖子颜色等）。
 
     :param img: PIL.Image（任意模式）
     :param target_size: (宽, 高)，默认模型输入尺寸 768x1024
@@ -861,8 +947,13 @@ def preprocess_garment_image(img, target_size=(768, 1024), bg_color=None,
     :param margin: 服装与画布边缘的最小留白（像素）
     :param close_placket: 用主色填平敞开前襟露出的内衬（默认开）
     :param soften_white_text: 弱化大块纯白文字/图案（默认开）
+    :param garment_type: 服装类型（7 类之一），按档位覆盖上述预处理开关
     :return: PIL.Image (RGB)
     """
+    profile = get_preprocess_profile(garment_type)
+    if profile is not None:
+        close_placket = profile["close_placket"]
+        soften_white_text = profile["soften_white_text"]
     # 1) 去背景：纯白底电商图优先用连通域阈值；白衣服会被阈值当成背景，
     #    前景占比明显偏小时回退 rembg 语义分割。
     img = img.convert("RGBA")
@@ -892,7 +983,9 @@ def preprocess_garment_image(img, target_size=(768, 1024), bg_color=None,
         cut = _remove_large_offcolor_objects(cut, dominant)
     # 吊牌/领口小色块：细绳连接，最大连通域删不掉，单独按位置与饱和度识别
     cut = _remove_hangtags(cut)
-    cut = _remove_small_outside_colors(cut, dominant)
+    cut = _remove_small_outside_colors(
+        cut, dominant,
+        edge_highlight_fix=bool(profile and profile.get("edge_highlight_fix")))
     cut = _keep_largest_component(cut)
     chosen_bg = bg_color if bg_color is not None else (
         GARMENT_GRAY_BG if white_garment else MODEL_BG)
@@ -937,13 +1030,16 @@ def preprocess_garment_image(img, target_size=(768, 1024), bg_color=None,
     result.info["open_front"] = bool((getattr(cut, "info", {}) or {}).get("open_front", False))
     # 袖子主色：取服装左右两侧的布料中位色，供后处理修复袖缘光晕使用。
     # 头部/中间躯干不参与，避免把白色衣身或印花当成袖子颜色。
+    # 下装没有袖子，按档位跳过；连衣裙侧边取样带略窄。
+    want_sleeve = True if profile is None else profile["sleeve_color"]
+    side_ratio = 0.22 if profile is None else profile["sleeve_side_ratio"]
     cut_rgb = np.array(cut.convert("RGB"))
     cut_a = np.array(cut.getchannel("A"))
     cys, cxs = np.where(cut_a > 0)
-    if len(cxs) >= 200:
+    if want_sleeve and len(cxs) >= 200:
         cx0, cx1 = int(cxs.min()), int(cxs.max())
         cw = max(1, cx1 - cx0 + 1)
-        lateral = (cxs < cx0 + 0.22 * cw) | (cxs > cx1 - 0.22 * cw)
+        lateral = (cxs < cx0 + side_ratio * cw) | (cxs > cx1 - side_ratio * cw)
         side_px = cut_rgb[cys[lateral], cxs[lateral]]
         if len(side_px) >= 50:
             result.info["sleeve_color"] = [int(v) for v in np.median(side_px, axis=0)]

@@ -95,39 +95,30 @@
     cropSelection = $("cropSelection");
   const cropCancelBtn = $("cropCancelBtn"),
     cropConfirmBtn = $("cropConfirmBtn");
-  const candidateEl = $("candidateCount"),
-    candidateVal = $("candidateVal");
 
-  // 服装类型模板：与 OOTDiffusion/run/preprocess_garment.py 的 GARMENT_PRESETS 保持一致
-  const GARMENT_PRESETS = {
-    short_jacket: { category: "Upper-body", modelType: "auto", hemRatio: "0.58", steps: 30, scale: 2.0, candidate: 3 },
-    shirt: { category: "Upper-body", modelType: "auto", hemRatio: "0.72", steps: 30, scale: 2.0, candidate: 3 },
-    long_coat: { category: "Upper-body", modelType: "auto", hemRatio: "0.85", steps: 35, scale: 2.2, candidate: 3 },
-    dress: { category: "Dress", modelType: "dc", hemRatio: "", steps: 30, scale: 2.0, candidate: 3 },
-    bottom: { category: "Lower-body", modelType: "dc", hemRatio: "", steps: 30, scale: 2.0, candidate: 3 },
+  // 服装类型 → 推理步数/引导强度默认值（与后端 GARMENT_PRESETS 一致，可手动调整）。
+  // 类别、模型、遮盖范围、衣长、预处理档位全部由后端按类型派生。
+  const TYPE_DEFAULTS = {
+    tshirt: { steps: 30, scale: 2.0 },
+    shirt: { steps: 30, scale: 2.0 },
+    short_jacket: { steps: 30, scale: 2.0 },
+    long_coat: { steps: 35, scale: 2.2 },
+    dress: { steps: 30, scale: 2.0 },
+    skirt: { steps: 30, scale: 2.0 },
+    pants: { steps: 30, scale: 2.0 },
   };
   const garmentTypeEl = $("garmentType");
-  const PRESET_LOCK_IDS = ["category", "modelType", "hemRatio", "steps", "scale", "candidateCount"];
 
-  function applyGarmentPreset() {
+  function applyGarmentDefaults() {
     if (!garmentTypeEl) return;
-    const preset = GARMENT_PRESETS[garmentTypeEl.value];
-    PRESET_LOCK_IDS.forEach((id) => {
-      const el = $(id);
-      if (el) el.disabled = Boolean(preset);
-    });
+    const preset = TYPE_DEFAULTS[garmentTypeEl.value];
     if (!preset) return;
-    $("category").value = preset.category;
-    $("modelType").value = preset.modelType;
-    if ($("hemRatio")) $("hemRatio").value = preset.hemRatio;
     stepsEl.value = preset.steps;
     scaleEl.value = preset.scale;
-    candidateEl.value = preset.candidate;
     stepsEl.dispatchEvent(new Event("input"));
     scaleEl.dispatchEvent(new Event("input"));
-    candidateEl.dispatchEvent(new Event("input"));
   }
-  if (garmentTypeEl) garmentTypeEl.addEventListener("change", applyGarmentPreset);
+  if (garmentTypeEl) garmentTypeEl.addEventListener("change", applyGarmentDefaults);
 
   let modelFile = null,
     clothFile = null;
@@ -182,13 +173,6 @@
   });
   updateRangeFill(stepsEl);
   updateRangeFill(scaleEl);
-  if (candidateEl && candidateVal) {
-    candidateEl.addEventListener("input", () => {
-      candidateVal.textContent = candidateEl.value;
-      updateRangeFill(candidateEl);
-    });
-    updateRangeFill(candidateEl);
-  }
 
   // ---------- 参数说明弹窗（点击 ? 按钮介绍推理步数 / 引导强度的影响）----------
   const HELP_CONTENT = {
@@ -199,7 +183,7 @@
         "<ul>" +
         "<li><strong>调高</strong>：细节更丰富、边缘更清晰、纹理更细腻，但生成速度变慢、耗时增加。</li>" +
         "<li><strong>调低</strong>：生成更快，但步数过低（如低于 15）会出现模糊、噪点、服装纹理丢失。</li>" +
-        "<li><strong>建议</strong>：默认 25 是画质与速度的平衡点；想更快可降到 15–20，追求细节可升到 30–40。</li>" +
+        "<li><strong>建议</strong>：默认值随服装类型自动填充（常规 30、长外套 35）；想更快可降到 15–20，追求细节可升到 30–40。</li>" +
         "</ul>" +
         '<p class="help-range">当前可调范围：<strong>10 – 40</strong></p>',
     },
@@ -210,7 +194,7 @@
         "<ul>" +
         "<li><strong>调高</strong>：更贴合服装原图的颜色、图案、款式，服装还原度高；但过高（如大于 3）可能出现过曝、色偏、伪影或人物不自然。</li>" +
         "<li><strong>调低</strong>：生成更自由、与模特融合更自然，但服装特征可能变弱，看起来像换了一件衣服。</li>" +
-        "<li><strong>建议</strong>：默认 1.5 适合大多数情况；服装细节重要（花纹、logo、特殊剪裁）时可适当升到 2.0–2.5。</li>" +
+        "<li><strong>建议</strong>：默认随服装类型填充（常规 2.0、长外套 2.2）；服装细节重要（花纹、logo、特殊剪裁）时可适当升到 2.0–2.5。</li>" +
         "</ul>" +
         '<p class="help-range">当前可调范围：<strong>1.0 – 5.0</strong></p>',
     },
@@ -478,19 +462,12 @@
     const form = new FormData();
     form.append("model_image", modelFile);
     form.append("cloth_image", clothFile);
-    form.append("category", $("category").value);
+    form.append("garment_type", garmentTypeEl ? garmentTypeEl.value : "tshirt");
     form.append("model_type", $("modelType").value);
-    form.append("garment_type", garmentTypeEl ? garmentTypeEl.value : "auto");
     form.append("n_steps", stepsEl.value);
     form.append("image_scale", scaleEl.value);
     form.append("auto_preprocess", autoPrepEl.checked ? "true" : "false");
     form.append("seed", "-1");
-    const hemVal = $("hemRatio") ? $("hemRatio").value : "";
-    if (hemVal) form.append("hem_ratio", hemVal);  // 留空=后端按服装比例自动估计
-    form.append(
-      "candidate_count",
-      $("candidateCount") ? $("candidateCount").value : "1",
-    );
 
     const ctrl = new AbortController();
     // 10 分钟：覆盖最慢的首次模型加载（本机实测首次约 170s），避免客户端先于后端超时
