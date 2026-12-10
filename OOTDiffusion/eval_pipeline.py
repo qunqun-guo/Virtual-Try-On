@@ -50,6 +50,7 @@ from preprocess.openpose.run_openpose import OpenPose
 from preprocess.humanparsing.run_parsing import Parsing
 from ootd.inference_ootd_hd import OOTDiffusionHD
 from ootd.inference_ootd_dc import OOTDiffusionDC
+from gpu_lock import acquire_gpu_lock, release_gpu_lock
 
 # 指标库
 from skimage.metrics import structural_similarity as ssim_func
@@ -305,19 +306,26 @@ def run_generation(mm, items, out_dir, args):
             continue
 
         try:
-            t0 = time.time()
-            gen_img = generate_one(
-                mm, vton_path, garm_path, args.model_type, args.category_idx,
-                args.num_steps, args.image_scale, args.seed,
-            )
-            elapsed = time.time() - t0
-            gen_img.save(gen_file)
+            # 与插件/Gradio 共用 GPU 锁；逐样本加锁，避免整批评测长时间独占 GPU
+            gpu_lock_h = acquire_gpu_lock(300.0)
+            if gpu_lock_h is None:
+                raise RuntimeError("GPU 正被其他进程占用（插件后端/Gradio 正在推理）")
+            try:
+                t0 = time.time()
+                gen_img = generate_one(
+                    mm, vton_path, garm_path, args.model_type, args.category_idx,
+                    args.num_steps, args.image_scale, args.seed,
+                )
+                elapsed = time.time() - t0
+                gen_img.save(gen_file)
 
-            metrics = compute_metrics(
-                gen_img, Image.open(vton_path), parse_path,
-                CATEGORY_DICT_UTILS[args.category_idx],
-                device=mm.device,
-            )
+                metrics = compute_metrics(
+                    gen_img, Image.open(vton_path), parse_path,
+                    CATEGORY_DICT_UTILS[args.category_idx],
+                    device=mm.device,
+                )
+            finally:
+                release_gpu_lock(gpu_lock_h)
             record = {
                 "vton_name": vton_name,
                 "garm_name": garm_name,
@@ -578,7 +586,14 @@ def main():
         return
 
     # 默认：生成 + 指标 + 汇总
-    mm = ModelManager(gpu_id=0)
+    # 模型构造本身也会占显存，先拿锁，避免和正在推理的插件/Gradio 同时加载。
+    gpu_lock_h = acquire_gpu_lock(300.0)
+    if gpu_lock_h is None:
+        raise RuntimeError("GPU 正被其他进程占用（插件后端/Gradio 正在推理），请稍后再试")
+    try:
+        mm = ModelManager(gpu_id=0)
+    finally:
+        release_gpu_lock(gpu_lock_h)
     try:
         run_generation(mm, items, run_dir, args)
     finally:

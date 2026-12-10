@@ -1,0 +1,289 @@
+/* ============ 试穿工作台 · 涂鸦风 ============ */
+
+.hero {
+  padding: 24rpx 0 48rpx;
+}
+
+.hero-sub {
+  display: block;
+  margin-top: 24rpx;
+  font-size: 32rpx;
+  line-height: 1.6;
+  color: rgba(44, 44, 44, 0.72);
+}
+
+/* ---------------- 双图选择 ---------------- */
+
+.picker-row {
+  display: flex;
+  gap: 24rpx;
+}
+
+.picker {
+  flex: 1;
+  position: relative;
+  height: 400rpx;
+  padding: 0;
+  overflow: hidden;
+}
+
+.picker-press {
+  transform: rotate(-0.8deg) translate(6rpx, 6rpx);
+  box-shadow: 2rpx 2rpx 0 var(--ink);
+}
+
+.picker-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.picker-badge {
+  position: absolute;
+  left: 12rpx;
+  top: 12rpx;
+  padding: 2rpx 16rpx;
+  background: var(--yellow);
+  border: 2rpx solid var(--ink);
+  border-radius: 4rpx;
+  color: var(--ink);
+  font-size: 24rpx;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.picker-mask {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(255, 254, 245, 0.86);
+  color: var(--ink);
+  font-size: 28rpx;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ph {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 4rpx dashed rgba(44, 44, 44, 0.35);
+  margin: 12rpx;
+}
+
+.ph-blob {
+  width: 96rpx;
+  height: 96rpx;
+  border-radius: 60% 40% 50% 50%;
+  background: var(--yellow);
+  border: 4rpx solid var(--ink);
+  position: relative;
+  margin-bottom: 24rpx;
+  transform: rotate(-6deg);
+}
+
+.ph-blob-teal {
+  background: var(--teal);
+  border-radius: 45% 55% 40% 60%;
+  transform: rotate(5deg);
+}
+
+.ph-plus {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 40rpx;
+  height: 8rpx;
+  margin-left: -20rpx;
+  margin-top: -4rpx;
+  background: var(--ink);
+  border-radius: 4rpx;
+}
+
+.ph-plus::after {
+  content: '';
+  position: absolute;
+  left: 16rpx;
+  top: -16rpx;
+  width: 8rpx;
+  height: 40rpx;
+  background: var(--ink);
+  border-radius: 4rpx;
+}
+
+.ph-title {
+  font-size: 32rpx;
+  font-weight: 600;
+}
+
+.ph-sub {
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: var(--ink-soft);
+  text-align: center;
+  padding: 0 12rpx;
+}
+
+/* ---------------- 提示便签 ---------------- */
+
+.tips {
+  display: flex;
+  align-items: flex-start;
+  margin-top: 32rpx;
+  padding: 20rpx 24rpx;
+  background: rgba(255, 217, 61, 0.32);
+  border: 4rpx solid var(--ink);
+  border-radius: 4rpx;
+  font-size: 26rpx;
+  line-height: 1.6;
+}
+
+.tips-mark {
+  flex-shrink: 0;
+  width: 36rpx;
+  height: 36rpx;
+  margin-right: 16rpx;
+  border-radius: 60% 40% 50% 50%;
+  border: 3rpx solid var(--ink);
+  font-size: 24rpx;
+  font-weight: 600;
+  line-height: 30rpx;
+  text-align: center;
+}
+
+/* ---------------- 服装类型 ---------------- */
+
+/* 用自动换行的标签云，不用 scroll-view：
+   横向 scroll-view 会拦截纵向手势，导致页面滑不动，且只能看到前几个类型 */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  margin-right: -16rpx;
+  padding: 4rpx 0 8rpx;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 72rpx;
+  padding: 0 28rpx;
+  margin: 0 16rpx 16rpx 0;
+  border: 4rpx solid var(--ink);
+  border-radius: 4rpx;
+  background: var(--surface-cream);
+  box-shadow: 6rpx 6rpx 0 var(--ink);
+  font-size: 28rpx;
+  font-weight: 600;
+  color: var(--ink);
+  flex-shrink: 0;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.chip-on {
+  background: var(--ink);
+  color: var(--cream);
+  box-shadow: 6rpx 6rpx 0 var(--red);
+}
+
+.chip-press {
+  transform: translate(6rpx, 6rpx);
+  box-shadow: 0 0 0 var(--ink);
+}
+
+/* ---------------- 高级参数 ---------------- */
+
+.adv {
+  margin-top: 48rpx;
+  padding: 0 32rpx;
+}
+
+.adv-head {
+  height: 96rpx;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.adv-title {
+  font-size: 28rpx;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
+
+.adv-arrow {
+  font-size: 26rpx;
+  color: var(--ink-soft);
+}
+
+.adv-body {
+  padding-bottom: 16rpx;
+}
+
+.param {
+  padding: 16rpx 0 8rpx;
+  border-top: 2rpx dashed rgba(44, 44, 44, 0.28);
+}
+
+.param-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 28rpx;
+  margin-bottom: 8rpx;
+}
+
+.param-val {
+  font-weight: 600;
+  background: linear-gradient(transparent 58%, var(--yellow) 58%, var(--yellow) 92%, transparent 92%);
+  padding: 0 6rpx;
+}
+
+.param-hint {
+  font-size: 24rpx;
+  color: var(--ink-soft);
+}
+
+/* ---------------- 错误提示 ---------------- */
+
+.error {
+  margin-top: 32rpx;
+  padding: 20rpx 24rpx;
+  border: 4rpx solid var(--red);
+  border-radius: 4rpx;
+  box-shadow: 6rpx 6rpx 0 var(--ink);
+  background: rgba(255, 107, 107, 0.12);
+  color: #a8362f;
+  font-size: 26rpx;
+  line-height: 1.6;
+}
+
+.retry {
+  display: inline-block;
+  margin-top: 12rpx;
+  padding: 6rpx 24rpx;
+  border: 3rpx solid var(--ink);
+  border-radius: 4rpx;
+  background: var(--surface-cream);
+  color: var(--ink);
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+/* ---------------- 底部固定操作区 ---------------- */
+
+.bottom-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 24rpx 32rpx calc(24rpx + env(safe-area-inset-bottom));
+  background: var(--surface-cream);
+  border-top: 4rpx solid var(--ink);
+}

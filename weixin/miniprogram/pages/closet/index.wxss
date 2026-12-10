@@ -1,0 +1,109 @@
+/* ============ 衣橱 · 涂鸦风 ============ */
+
+.page {
+  padding: 32rpx 32rpx 64rpx;
+}
+
+.head {
+  padding: 24rpx 0 48rpx;
+}
+
+.head-sub {
+  display: block;
+  margin-top: 24rpx;
+  font-size: 28rpx;
+  color: var(--ink-soft);
+}
+
+/* ---------------- 空状态 ---------------- */
+
+.empty {
+  padding-top: 140rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.empty-blob {
+  width: 180rpx;
+  height: 180rpx;
+  border-radius: 60% 40% 50% 50%;
+  border: 4rpx dashed rgba(44, 44, 44, 0.4);
+  background: rgba(255, 217, 61, 0.25);
+  margin-bottom: 40rpx;
+  transform: rotate(-6deg);
+}
+
+.empty-title {
+  font-size: 36rpx;
+  font-weight: 800;
+}
+
+.empty-sub {
+  margin-top: 12rpx;
+  font-size: 26rpx;
+  color: var(--ink-soft);
+}
+
+.empty-btn {
+  margin-top: 56rpx;
+  width: 360rpx;
+}
+
+/* ---------------- 网格 ---------------- */
+
+.grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24rpx;
+}
+
+.item {
+  width: calc(50% - 12rpx);
+  padding: 0;
+  overflow: hidden;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.item-press {
+  transform: scale(0.97);
+  box-shadow: 2rpx 2rpx 0 var(--ink);
+}
+
+.item-img {
+  width: 100%;
+  height: 420rpx;
+  display: block;
+  background: #f2edda;
+  border-bottom: 4rpx solid var(--ink);
+}
+
+.item-info {
+  padding: 16rpx 20rpx 20rpx;
+}
+
+.item-label {
+  display: inline-block;
+  font-size: 28rpx;
+  font-weight: 600;
+  background: linear-gradient(
+    transparent 58%,
+    var(--yellow) 58%,
+    var(--yellow) 92%,
+    transparent 92%
+  );
+}
+
+.item-time {
+  display: block;
+  margin-top: 4rpx;
+  font-size: 22rpx;
+  color: var(--ink-soft);
+}
+
+.foot {
+  margin-top: 48rpx;
+  text-align: center;
+  font-size: 24rpx;
+  color: var(--ink-soft);
+}

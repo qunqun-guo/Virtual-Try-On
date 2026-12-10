@@ -85,3 +85,8 @@ OOTDiffusion/run/images_output/
 
 # ====== 本机系统配置（注册表策略等，不纳入版本库）======
 *.reg
+
+# ====== 微信小程序：运行时产物（上传图/结果图/反馈，可重新生成）======
+weixin/server/data/
+# 开发者工具的本地私有配置（含个人 appid、编译设置）
+weixin/project.private.config.json

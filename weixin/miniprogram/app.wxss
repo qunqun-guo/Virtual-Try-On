@@ -1,0 +1,212 @@
+/* ============================================================
+   手绘涂鸦风 · 全局设计令牌与基础组件
+   px → rpx 按 2x 换算：2px 墨线 = 4rpx，卡片圆角 2px = 4rpx
+   ============================================================ */
+
+page {
+  /* Colors */
+  --ink: #2c2c2c;
+  --cream: #fffef5;
+  --red: #ff6b6b;
+  --teal: #4ecdc4;
+  --yellow: #ffd93d;
+  --olive: #a98d16;
+  /* 小字辅助色：橄榄色在奶油底上只有 3.18:1，不够 4.5:1，
+     所以正文级小字统一用墨色 66%（约 5.6:1），橄榄只留给装饰与图标 */
+  --ink-soft: rgba(44, 44, 44, 0.66);
+
+  /* Surfaces */
+  --surface-cream: #fffef5;
+  --surface-note: #fffef5;
+
+  /* 纸面颗粒：极淡的点阵，远看是纸，近看是手账本 */
+  --paper-dot: rgba(44, 44, 44, 0.055);
+
+  /* 线条与投影（手绘印刷风：硬边、无模糊） */
+  --line-w: 4rpx;
+  --hard-shadow: 8rpx 8rpx 0 var(--ink);
+
+  background-color: var(--cream);
+  background-image: radial-gradient(var(--paper-dot) 1rpx, transparent 1rpx);
+  background-size: 28rpx 28rpx;
+  color: var(--ink);
+  font-family: "Baloo 2", "Nunito", -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 32rpx;
+  line-height: 1.65;
+}
+
+view,
+text,
+image,
+input,
+button {
+  box-sizing: border-box;
+}
+
+/* ---------------- 版式 ---------------- */
+
+/* 底部留白要盖住固定操作栏（96rpx 按钮 + 上下各 24rpx + 安全区），否则最后一行会被压住 */
+.page {
+  min-height: 100vh;
+  padding: 32rpx 32rpx 240rpx;
+}
+
+.display {
+  font-size: 88rpx;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+  font-weight: 800;
+}
+
+.heading {
+  font-size: 64rpx;
+  line-height: 1.15;
+  font-weight: 800;
+}
+
+.subheading {
+  font-size: 48rpx;
+  line-height: 1.25;
+  font-weight: 600;
+}
+
+.body-lg {
+  font-size: 36rpx;
+  line-height: 1.6;
+}
+
+.muted {
+  color: var(--ink-soft);
+}
+
+.label {
+  font-size: 28rpx;
+  line-height: 1.35;
+  letter-spacing: 0.12em;
+  font-weight: 600;
+}
+
+.section-title {
+  display: inline-block;
+  font-size: 28rpx;
+  letter-spacing: 0.12em;
+  font-weight: 600;
+  margin: 48rpx 0 24rpx;
+  padding: 0 8rpx;
+}
+
+/* 马克笔高亮：字号下方压一道荧光笔痕 */
+.hl {
+  background: linear-gradient(
+    transparent 58%,
+    var(--yellow) 58%,
+    var(--yellow) 92%,
+    transparent 92%
+  );
+  padding: 0 6rpx;
+}
+
+/* ---------------- 卡片 ---------------- */
+
+.card {
+  background: var(--surface-cream);
+  border: var(--line-w) solid var(--ink);
+  border-radius: 4rpx;
+  box-shadow: var(--hard-shadow);
+  padding: 32rpx;
+}
+
+/* 手贴纸片：轻微倾斜，模拟随手贴上去的卡片 */
+.tilt-l {
+  transform: rotate(-0.8deg);
+}
+
+.tilt-r {
+  transform: rotate(0.7deg);
+}
+
+/* ---------------- 按钮 ---------------- */
+
+.btn {
+  height: 96rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: var(--line-w) solid var(--ink);
+  border-radius: 4rpx;
+  font-size: 32rpx;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.btn-primary {
+  background: var(--ink);
+  color: var(--cream);
+  box-shadow: 8rpx 8rpx 0 var(--red);
+}
+
+.btn-ghost {
+  background: var(--surface-cream);
+  color: var(--ink);
+  box-shadow: var(--hard-shadow);
+}
+
+.btn-accent {
+  background: var(--yellow);
+  color: var(--ink);
+  box-shadow: var(--hard-shadow);
+}
+
+.btn.disabled {
+  background: #e8e4d4;
+  color: rgba(44, 44, 44, 0.4);
+  border-color: rgba(44, 44, 44, 0.3);
+  box-shadow: none;
+}
+
+/* 按下时"按进纸面"：位移吃掉投影 */
+.btn-press {
+  transform: translate(8rpx, 8rpx);
+  box-shadow: 0 0 0 var(--ink);
+}
+
+/* ---------------- 涂鸦装饰 ---------------- */
+
+/* 不规则圆斑，用于图标底、空状态 */
+.blob {
+  border-radius: 60% 40% 50% 50%;
+  background: var(--yellow);
+  border: var(--line-w) solid var(--ink);
+}
+
+/* 手画下划线：一根略歪的墨条 */
+.squiggle {
+  display: block;
+  width: 220rpx;
+  height: 8rpx;
+  background: var(--ink);
+  border-radius: 60% 40% 50% 50%;
+  transform: rotate(-0.8deg);
+  margin-top: 20rpx;
+  margin-left: 6rpx;
+}
+
+/* 便签胶带 */
+.tape {
+  position: absolute;
+  width: 120rpx;
+  height: 40rpx;
+  background: var(--yellow);
+  border: 2rpx solid rgba(44, 44, 44, 0.25);
+  opacity: 0.9;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+}
+
+.spacer {
+  flex: 1;
+}

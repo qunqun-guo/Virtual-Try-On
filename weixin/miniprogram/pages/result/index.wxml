@@ -1,0 +1,75 @@
+<view class="page">
+
+  <view class="stage" wx:if="{{busy}}">
+    <view class="stage-blob">
+      <view class="stage-dot"></view>
+    </view>
+    <text class="stage-title">{{stageText}}</text>
+    <text class="stage-sub" wx:if="{{queue > 0}}">前面还有 {{queue}} 个任务</text>
+    <text class="stage-sub" wx:else>已用时 {{elapsed}} 秒</text>
+    <text class="stage-hint">首次使用要加载模型，约 2–4 分钟；之后单次 30–60 秒</text>
+  </view>
+
+  <view class="stage" wx:if="{{!busy && error}}">
+    <view class="fail-blob">!</view>
+    <text class="stage-title">没生成出来</text>
+    <text class="stage-hint">{{error}}</text>
+  </view>
+
+  <block wx:if="{{!busy && !error}}">
+    <view class="compare-wrap">
+      <view class="tape tape-l"></view>
+      <view class="tape tape-r"></view>
+
+      <view
+        class="compare"
+        bindtouchstart="onTouchStart"
+        bindtouchmove="onTouchMove"
+      >
+        <image
+          class="cmp-img"
+          src="{{resultUrl}}"
+          mode="aspectFit"
+          bindtap="onPreview"
+          bindload="onImgLoad"
+        />
+        <image
+          class="cmp-img"
+          src="{{modelPath}}"
+          mode="aspectFit"
+          style="clip-path: inset(0 {{100 - splitPct}}% 0 0);"
+        />
+        <view class="cmp-line" style="left:{{splitPct}}%">
+          <view class="cmp-knob"></view>
+        </view>
+        <view class="cmp-tag cmp-tag-l">原图</view>
+        <view class="cmp-tag cmp-tag-r">试穿</view>
+      </view>
+    </view>
+
+    <view class="hint-line">左右拖动分割线对比，点图片可放大</view>
+
+    <view class="meta" wx:if="{{coverageText}}">{{label}} · {{coverageText}}</view>
+    <view class="warn" wx:if="{{qualityWarning}}">{{qualityWarning}}</view>
+
+    <view class="card feedback tilt-l">
+      <text class="fb-title">效果如何？</text>
+      <text class="fb-sub" wx:if="{{!feedbackDone}}">你的反馈会用来改进这个系统</text>
+      <text class="fb-sub" wx:if="{{feedbackDone}}">已记下，谢啦</text>
+      <view class="fb-row" wx:if="{{!feedbackDone}}">
+        <view class="fb-btn fb-btn-good" hover-class="btn-press" bindtap="onGood">满意</view>
+        <view class="fb-btn fb-btn-bad" hover-class="btn-press" bindtap="onBad">不太行</view>
+      </view>
+    </view>
+
+    <view class="actions">
+      <view class="btn btn-ghost act" hover-class="btn-press" bindtap="onAgain">再试一件</view>
+      <view class="btn btn-primary act" hover-class="btn-press" bindtap="onSave">保存到相册</view>
+    </view>
+  </block>
+
+  <view class="actions" wx:if="{{!busy && error}}">
+    <view class="btn btn-primary act" hover-class="btn-press" bindtap="onAgain">回去重试</view>
+  </view>
+
+</view>

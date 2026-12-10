@@ -109,6 +109,7 @@ LOCK_WAIT_TIMEOUT = 300.0
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024   # 单张上传上限 20MB
 MAX_REQUEST_BYTES = 50 * 1024 * 1024  # 整个 multipart 请求体上限（两张 20MB + 封装开销），Content-Length 早拒
 MIN_IMAGE_SIDE = 64        # 图片短边下限（像素），过小视为无效
+MAX_IMAGE_PIXELS = 40_000_000  # 解码前像素上限（约 40MP），防止小体积压缩图撑爆内存
 _IMAGE_STD_MIN = 2.0       # 灰度标准差下限，低于此视为空白/纯色图
 _ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg",
                         "image/webp", "image/bmp", "image/gif"}
@@ -190,6 +191,65 @@ def _load_preprocess_gpu():
         openpose_model.preprocessor.to(f"cuda:{openpose_model.gpu_id}")
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------------------
+# 空闲卸载：gpu_lock 只保证“不同时推理”，不负责回收各进程已加载的模型。
+# 8000 / 8100 / 7860 各自持有一份权重，长时间空闲仍占显存；这里在无请求时
+# 主动卸载，降低多进程同时驻留导致 OOM 的概率。设为 0 可关闭。
+# ---------------------------------------------------------------------------
+try:
+    IDLE_UNLOAD_SECONDS = float(os.environ.get("OOTD_IDLE_UNLOAD_SECONDS", "600"))
+except ValueError:
+    IDLE_UNLOAD_SECONDS = 600.0
+_last_infer_at = time.monotonic()
+_infer_active = 0
+_infer_state_lock = threading.Lock()
+# 保护“模型加载/卸载”这一临界区：插件的 _infer_lock 只在本进程请求间生效，
+# mini_api 直接调用 run_tryon 时不会持有它，必须用独立锁防止空闲线程卸载到一半。
+_model_lock = threading.Lock()
+_idle_thread = None
+
+
+def _unload_all_models():
+    for mt in list(_ootd_models.keys()):
+        _release_ootd_model(mt)
+    _free_preprocess_gpu()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def _idle_unload_loop():
+    while True:
+        time.sleep(30)
+        if IDLE_UNLOAD_SECONDS <= 0:
+            continue
+        # 与 run_tryon 的模型加载/推理临界区互斥（插件与 mini_api 都覆盖）
+        if not _model_lock.acquire(False):
+            continue
+        try:
+            with _infer_state_lock:
+                if _infer_active > 0:
+                    continue
+                idle = time.monotonic() - _last_infer_at
+            if idle < IDLE_UNLOAD_SECONDS:
+                continue
+            if _ootd_models or openpose_model is not None:
+                print(f"[api_server] 空闲 {idle:.0f}s，卸载模型释放显存")
+                _unload_all_models()
+        finally:
+            _model_lock.release()
+
+
+def _start_idle_watchdog():
+    global _idle_thread
+    if IDLE_UNLOAD_SECONDS > 0 and _idle_thread is None:
+        _idle_thread = threading.Thread(
+            target=_idle_unload_loop, name="idle-unload", daemon=True)
+        _idle_thread.start()
+
+
+_start_idle_watchdog()
 
 
 # 类别映射：前端传 "Upper-body" / "Lower-body" / "Dress"
@@ -276,6 +336,30 @@ def _read_image_bytes(upload, name):
     return data
 
 
+def _decode_image_bytes(data, name):
+    """从字节流解码图片，并在 convert 前检查尺寸/像素数。
+
+    Pillow 的 Image.open 只读文件头，img.size 可零解码获得；若先 convert 再校验，
+    一张几 MB、数万像素见方的压缩图会在校验前分配数百 MB，两张图叠加可能 OOM。
+    """
+    try:
+        img = Image.open(io.BytesIO(data))
+        w, h = img.size
+    except Exception as e:                                   # noqa: BLE001
+        raise HTTPException(400, f"{name} 解析失败：{e}")
+    if w < MIN_IMAGE_SIDE or h < MIN_IMAGE_SIDE:
+        raise HTTPException(
+            400, f"{name} 尺寸过小（{w}x{h}），请至少 {MIN_IMAGE_SIDE}x{MIN_IMAGE_SIDE}")
+    if w * h > MAX_IMAGE_PIXELS:
+        raise HTTPException(
+            400, f"{name} 分辨率过高（{w}x{h}，上限 {MAX_IMAGE_PIXELS // 1_000_000}MP），"
+                 "请压缩后重试")
+    try:
+        return img.convert("RGB")
+    except Exception as e:                                   # noqa: BLE001
+        raise HTTPException(400, f"{name} 解码失败：{e}")
+
+
 def _validate_decoded_image(img, name):
     """解码后校验：尺寸下限 + 非空白（避免纯色/空白图浪费一次推理）。"""
     import numpy as _np
@@ -316,6 +400,10 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
     gpu_lock_h = acquire_gpu_lock(LOCK_WAIT_TIMEOUT)
     if gpu_lock_h is None:
         raise GPUBusyError("GPU 正被其他进程占用（如 Gradio 正在推理），请稍后再试")
+    global _infer_active, _last_infer_at
+    _model_lock.acquire()
+    with _infer_state_lock:
+        _infer_active += 1
     try:
         cat_idx = _CATEGORY_MAP.get(category, 0)
         _ensure_preprocess_loaded()
@@ -499,10 +587,15 @@ def run_tryon(model_img, garm_img, category, model_type="dc",
         }
         return best, meta
     finally:
+        # 记录“最近一次推理结束时间”，供空闲卸载线程判断；先减计数再释放 GPU 锁。
+        with _infer_state_lock:
+            _infer_active = max(0, _infer_active - 1)
+            _last_infer_at = time.monotonic()
         # 兜底释放 preprocessor 显存：正常路径已在上方 _free_preprocess_gpu() 释放过，
         # 此处保证 openpose/parsing 抛异常或 get_mask_location 失败时也能搬回 CPU，
         # 避免异常后几百 MB 显存被白占。函数内部有 None 守卫与 try/except，重复调用幂等。
         _free_preprocess_gpu()
+        _model_lock.release()
         release_gpu_lock(gpu_lock_h)
 
 
@@ -630,8 +723,8 @@ def tryon(
 
     # 上传校验 + 空图校验放在推理锁之前：坏请求不应阻塞真实推理的 GPU 锁
     try:
-        model_img = Image.open(io.BytesIO(_read_image_bytes(model_image, "模特图"))).convert("RGB")
-        garm_img = Image.open(io.BytesIO(_read_image_bytes(cloth_image, "服装图"))).convert("RGB")
+        model_img = _decode_image_bytes(_read_image_bytes(model_image, "模特图"), "模特图")
+        garm_img = _decode_image_bytes(_read_image_bytes(cloth_image, "服装图"), "服装图")
     except HTTPException:
         raise
     except Exception as e:

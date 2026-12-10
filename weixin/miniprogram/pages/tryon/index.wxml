@@ -1,0 +1,111 @@
+<view class="page">
+
+  <view class="hero">
+    <text class="display">今天<text class="hl">穿什么</text></text>
+    <view class="squiggle"></view>
+    <text class="hero-sub">一张全身照，一件衣服，几秒看到上身效果</text>
+  </view>
+
+  <view class="picker-row">
+    <view class="picker card tilt-l" bindtap="onPickModel" hover-class="picker-press">
+      <block wx:if="{{modelPath}}">
+        <image class="picker-img" src="{{modelPath}}" mode="aspectFill" />
+        <view class="picker-badge">人物</view>
+        <view wx:if="{{uploading === 'model'}}" class="picker-mask">上传中</view>
+      </block>
+      <block wx:else>
+        <view class="ph">
+          <view class="ph-blob">
+            <view class="ph-plus"></view>
+          </view>
+          <text class="ph-title">人物照片</text>
+          <text class="ph-sub">正面 · 单人 · 全身入镜</text>
+        </view>
+      </block>
+    </view>
+
+    <view class="picker card tilt-r" bindtap="onPickCloth" hover-class="picker-press">
+      <block wx:if="{{clothPath}}">
+        <image class="picker-img" src="{{clothPath}}" mode="aspectFill" />
+        <view class="picker-badge">服装</view>
+        <view wx:if="{{uploading === 'cloth'}}" class="picker-mask">上传中</view>
+      </block>
+      <block wx:else>
+        <view class="ph">
+          <view class="ph-blob ph-blob-teal">
+            <view class="ph-plus"></view>
+          </view>
+          <text class="ph-title">服装照片</text>
+          <text class="ph-sub">平铺或白底最佳</text>
+        </view>
+      </block>
+    </view>
+  </view>
+
+  <view class="tips" wx:if="{{!modelPath || !clothPath}}">
+    <view class="tips-mark">!</view>
+    <text>站在纯色墙前，光线均匀，避免宽松外套遮住身体轮廓</text>
+  </view>
+
+  <view class="section-title">服装类型</view>
+  <view class="chips">
+    <view
+      wx:for="{{presets}}"
+      wx:key="key"
+      class="chip {{item.key === garmentKey ? 'chip-on' : ''}}"
+      data-key="{{item.key}}"
+      bindtap="onSelectType"
+      hover-class="chip-press"
+    >{{item.label}}</view>
+  </view>
+
+  <view class="adv card">
+    <view class="adv-head" bindtap="onToggleAdv">
+      <text class="adv-title">高级参数</text>
+      <text class="adv-arrow">{{advOpen ? '收起 —' : '展开 +'}}</text>
+    </view>
+
+    <view class="adv-body" wx:if="{{advOpen}}">
+      <view class="param">
+        <view class="param-row">
+          <text>推理步数</text>
+          <text class="param-val">{{steps}}</text>
+        </view>
+        <slider
+          min="20" max="40" step="1" value="{{steps}}"
+          activeColor="#FF6B6B" backgroundColor="#E8E4D4" block-color="#2C2C2C" block-size="20"
+          bindchange="onStepsChange"
+        />
+        <text class="param-hint">步数越高细节越多，耗时也越长</text>
+      </view>
+
+      <view class="param">
+        <view class="param-row">
+          <text>引导强度</text>
+          <text class="param-val">{{scale}}</text>
+        </view>
+        <slider
+          min="1.4" max="2.6" step="0.1" value="{{scale}}"
+          activeColor="#4ECDC4" backgroundColor="#E8E4D4" block-color="#2C2C2C" block-size="20"
+          bindchange="onScaleChange"
+        />
+        <text class="param-hint">偏低更自然，偏高更贴合服装款式</text>
+      </view>
+    </view>
+  </view>
+
+  <view class="error" wx:if="{{error}}">{{error}}</view>
+  <view class="error" wx:if="{{loadFailed}}">
+    <text>连不上后端（{{error}}）</text>
+    <view class="retry" bindtap="onRetry">再试一次</view>
+  </view>
+
+  <view class="bottom-bar">
+    <view
+      class="btn btn-primary {{(!modelId || !clothId || submitting) ? 'disabled' : ''}}"
+      hover-class="btn-press"
+      bindtap="onGenerate"
+    >{{submitting ? '正在提交…' : '开始试穿'}}</view>
+  </view>
+
+</view>

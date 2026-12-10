@@ -1,0 +1,262 @@
+/* ============ 试穿结果 · 涂鸦风 ============ */
+
+.page {
+  padding: 32rpx 32rpx 64rpx;
+}
+
+/* ---------------- 生成中 / 失败 ---------------- */
+
+.stage {
+  min-height: 60vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48rpx 24rpx;
+}
+
+.stage-blob {
+  width: 160rpx;
+  height: 160rpx;
+  border-radius: 60% 40% 50% 50%;
+  background: var(--yellow);
+  border: 4rpx solid var(--ink);
+  box-shadow: 8rpx 8rpx 0 var(--ink);
+  position: relative;
+  margin-bottom: 48rpx;
+  animation: wobble 2s ease-in-out infinite;
+}
+
+.stage-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48rpx;
+  height: 48rpx;
+  margin-left: -24rpx;
+  margin-top: -24rpx;
+  border-radius: 60% 40% 50% 50%;
+  background: var(--ink);
+}
+
+@keyframes wobble {
+  0% { transform: rotate(-4deg) scale(1); }
+  50% { transform: rotate(4deg) scale(1.06); }
+  100% { transform: rotate(-4deg) scale(1); }
+}
+
+.fail-blob {
+  width: 140rpx;
+  height: 140rpx;
+  border-radius: 45% 55% 60% 40%;
+  background: var(--red);
+  border: 4rpx solid var(--ink);
+  box-shadow: 8rpx 8rpx 0 var(--ink);
+  color: var(--cream);
+  font-size: 64rpx;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 40rpx;
+  transform: rotate(-5deg);
+}
+
+.stage-title {
+  font-size: 48rpx;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.stage-sub {
+  margin-top: 16rpx;
+  font-size: 30rpx;
+  color: var(--ink-soft);
+}
+
+.stage-hint {
+  margin-top: 24rpx;
+  font-size: 26rpx;
+  color: var(--ink-soft);
+  text-align: center;
+  line-height: 1.7;
+  padding: 0 24rpx;
+}
+
+/* ---------------- 对比区 ---------------- */
+
+.compare-wrap {
+  position: relative;
+  padding-top: 24rpx;
+}
+
+.tape {
+  position: absolute;
+  width: 140rpx;
+  height: 44rpx;
+  background: var(--yellow);
+  border: 2rpx solid rgba(44, 44, 44, 0.3);
+  z-index: 2;
+}
+
+.tape-l {
+  left: -18rpx;
+  top: 0;
+  transform: rotate(-8deg);
+}
+
+.tape-r {
+  right: -18rpx;
+  top: 6rpx;
+  transform: rotate(7deg);
+  background: var(--teal);
+}
+
+.compare {
+  position: relative;
+  width: 100%;
+  height: 880rpx;
+  background: #f2edda;
+  border: 4rpx solid var(--ink);
+  border-radius: 4rpx;
+  box-shadow: 10rpx 10rpx 0 var(--ink);
+  overflow: hidden;
+}
+
+.cmp-img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.cmp-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 4rpx;
+  background: var(--ink);
+}
+
+.cmp-knob {
+  position: absolute;
+  left: -24rpx;
+  top: 50%;
+  margin-top: -24rpx;
+  width: 48rpx;
+  height: 48rpx;
+  border-radius: 60% 40% 50% 50%;
+  background: var(--yellow);
+  border: 4rpx solid var(--ink);
+}
+
+.cmp-tag {
+  position: absolute;
+  top: 20rpx;
+  padding: 2rpx 16rpx;
+  background: var(--yellow);
+  border: 3rpx solid var(--ink);
+  border-radius: 4rpx;
+  color: var(--ink);
+  font-size: 24rpx;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.cmp-tag-l {
+  left: 20rpx;
+  transform: rotate(-2deg);
+}
+
+.cmp-tag-r {
+  right: 20rpx;
+  transform: rotate(2deg);
+  background: var(--teal);
+}
+
+.hint-line {
+  margin-top: 24rpx;
+  text-align: center;
+  font-size: 24rpx;
+  color: var(--ink-soft);
+}
+
+.meta {
+  margin-top: 16rpx;
+  text-align: center;
+  font-size: 26rpx;
+  font-weight: 600;
+}
+
+.warn {
+  margin-top: 24rpx;
+  padding: 20rpx 24rpx;
+  border: 4rpx solid var(--ink);
+  border-radius: 4rpx;
+  background: rgba(255, 217, 61, 0.25);
+  color: #6b5610;
+  font-size: 26rpx;
+  line-height: 1.6;
+}
+
+/* ---------------- 反馈 ---------------- */
+
+.feedback {
+  margin-top: 40rpx;
+}
+
+.fb-title {
+  font-size: 36rpx;
+  font-weight: 800;
+}
+
+.fb-sub {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 26rpx;
+  color: var(--ink-soft);
+}
+
+.fb-row {
+  display: flex;
+  gap: 24rpx;
+  margin-top: 24rpx;
+}
+
+.fb-btn {
+  flex: 1;
+  height: 80rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 4rpx solid var(--ink);
+  border-radius: 4rpx;
+  box-shadow: 6rpx 6rpx 0 var(--ink);
+  font-size: 28rpx;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.fb-btn-good {
+  background: var(--teal);
+  color: var(--ink);
+}
+
+.fb-btn-bad {
+  background: var(--surface-cream);
+  color: var(--ink);
+}
+
+/* ---------------- 操作 ---------------- */
+
+.actions {
+  display: flex;
+  gap: 24rpx;
+  margin-top: 40rpx;
+}
+
+.act {
+  flex: 1;
+}

@@ -10,6 +10,7 @@ from preprocess.openpose.run_openpose import OpenPose
 from preprocess.humanparsing.run_parsing import Parsing
 from ootd.inference_ootd_hd import OOTDiffusionHD
 from ootd.inference_ootd_dc import OOTDiffusionDC
+from gpu_lock import acquire_gpu_lock, release_gpu_lock
 
 
 import argparse
@@ -24,6 +25,13 @@ parser.add_argument('--step', type=int, default=20, required=False)
 parser.add_argument('--sample', type=int, default=4, required=False)
 parser.add_argument('--seed', type=int, default=-1, required=False)
 args = parser.parse_args()
+
+# 命令行入口也要与插件/Gradio 共用跨进程 GPU 锁，否则服务运行时跑本脚本会 OOM。
+# 放在参数解析之后，避免 --help 也去抢锁；进程异常退出时互斥体变 abandoned，
+# 下一个等待者仍能获得所有权。
+gpu_lock_h = acquire_gpu_lock(300.0)
+if gpu_lock_h is None:
+    raise RuntimeError("GPU 正被其他进程占用（插件后端/Gradio 正在推理），请稍后再试")
 
 
 openpose_model = OpenPose(args.gpu_id)
@@ -52,7 +60,7 @@ else:
 
 
 if __name__ == '__main__':
-
+  try:
     if model_type == 'hd' and category != 0:
         raise ValueError("model_type \'hd\' requires category == 0 (upperbody)!")
 
@@ -85,3 +93,5 @@ if __name__ == '__main__':
     for image in images:
         image.save('./images_output/out_' + model_type + '_' + str(image_idx) + '.png')
         image_idx += 1
+  finally:
+    release_gpu_lock(gpu_lock_h)

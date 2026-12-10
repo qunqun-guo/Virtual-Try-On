@@ -1,0 +1,54 @@
+<view class="page">
+
+  <view class="head">
+    <text class="heading">我的</text>
+    <view class="squiggle"></view>
+    <text class="head-sub">演示版 · 本地推理后端</text>
+  </view>
+
+  <view class="card tilt-l">
+    <text class="card-title">后端地址</text>
+    <text class="card-sub">开发者工具用 127.0.0.1，真机改成电脑的局域网 IP</text>
+
+    <input
+      class="input"
+      value="{{input}}"
+      placeholder="http://192.168.1.8:8100"
+      placeholder-class="input-ph"
+      bindinput="onInput"
+      confirm-type="done"
+    />
+
+    <view class="btn-row">
+      <view class="mini-btn mini-btn-solid" hover-class="mini-press" bindtap="onSave">保存</view>
+      <view class="mini-btn" hover-class="mini-press" bindtap="onReset">恢复默认</view>
+      <view class="mini-btn" hover-class="mini-press" bindtap="onTest">{{testing ? '连接中' : '测试连接'}}</view>
+    </view>
+
+    <view class="status {{statusOk ? 'status-ok' : ''}}" wx:if="{{statusText}}">
+      <text class="status-main">{{statusText}}</text>
+      <text class="status-detail" wx:if="{{detail}}">{{detail}}</text>
+    </view>
+
+    <view class="current">当前：{{base}}</view>
+  </view>
+
+  <view class="card tilt-r">
+    <text class="card-title">关于</text>
+    <text class="card-sub">基于 OOTDiffusion 双 UNet 扩散模型的虚拟试穿。人物图与服装图只用于本次生成，服务端 24 小时自动清理；结果为 AI 生成内容，仅供试穿参考。</text>
+  </view>
+
+  <view class="card">
+    <view class="line" bindtap="onClearHistory" hover-class="line-press">
+      <text>清空衣橱记录</text>
+      <text class="line-arrow">→</text>
+    </view>
+    <view class="line" bindtap="onCopyBase" hover-class="line-press">
+      <text>复制后端地址</text>
+      <text class="line-arrow">→</text>
+    </view>
+  </view>
+
+  <view class="ver">试衣间 v0.1 · 毕业设计演示</view>
+
+</view>

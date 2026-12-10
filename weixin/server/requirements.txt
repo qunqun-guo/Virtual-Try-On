@@ -1,0 +1,6 @@
+# 小程序适配层依赖（项目 venv 里已有，仅作记录）
+# 安装：OOTDiffusion/venv/Scripts/python.exe -m pip install -r requirements.txt
+fastapi>=0.104
+uvicorn>=0.24
+python-multipart>=0.0.6
+pillow>=9.0

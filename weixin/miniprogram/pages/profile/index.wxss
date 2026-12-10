@@ -1,0 +1,156 @@
+/* ============ 我的 · 涂鸦风 ============ */
+
+.page {
+  padding: 32rpx 32rpx 64rpx;
+}
+
+.head {
+  padding: 24rpx 0 48rpx;
+}
+
+.head-sub {
+  display: block;
+  margin-top: 24rpx;
+  font-size: 28rpx;
+  color: var(--ink-soft);
+}
+
+.card {
+  margin-bottom: 32rpx;
+}
+
+.card-title {
+  display: inline-block;
+  font-size: 36rpx;
+  font-weight: 800;
+  background: linear-gradient(
+    transparent 60%,
+    var(--yellow) 60%,
+    var(--yellow) 92%,
+    transparent 92%
+  );
+  padding: 0 6rpx;
+}
+
+.card-sub {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 26rpx;
+  color: var(--ink-soft);
+  line-height: 1.7;
+}
+
+.input {
+  margin-top: 24rpx;
+  height: 88rpx;
+  padding: 0 20rpx;
+  border: 4rpx solid var(--ink);
+  border-radius: 4rpx;
+  background: var(--surface-cream);
+  font-size: 26rpx;
+  color: var(--ink);
+}
+
+.input-ph {
+  color: rgba(44, 44, 44, 0.35);
+}
+
+.btn-row {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 20rpx;
+}
+
+.mini-btn {
+  flex: 1;
+  height: 76rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 4rpx solid var(--ink);
+  border-radius: 4rpx;
+  background: var(--surface-cream);
+  box-shadow: 5rpx 5rpx 0 var(--ink);
+  font-size: 26rpx;
+  font-weight: 600;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.mini-btn-solid {
+  background: var(--yellow);
+}
+
+.mini-press {
+  transform: translate(5rpx, 5rpx);
+  box-shadow: 0 0 0 var(--ink);
+}
+
+.status {
+  margin-top: 24rpx;
+  padding: 18rpx 20rpx;
+  border: 4rpx solid var(--red);
+  border-radius: 4rpx;
+  background: rgba(255, 107, 107, 0.12);
+}
+
+.status-ok {
+  border-color: var(--teal);
+  background: rgba(78, 205, 196, 0.16);
+}
+
+.status-main {
+  display: block;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #a8362f;
+}
+
+.status-ok .status-main {
+  color: #1f6b63;
+}
+
+.status-detail {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: var(--ink-soft);
+  line-height: 1.6;
+}
+
+.current {
+  margin-top: 16rpx;
+  font-size: 22rpx;
+  color: rgba(44, 44, 44, 0.45);
+  word-break: break-all;
+}
+
+.line {
+  height: 100rpx;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 30rpx;
+  font-weight: 600;
+  border-bottom: 2rpx dashed rgba(44, 44, 44, 0.28);
+}
+
+.line:last-child {
+  border-bottom: none;
+}
+
+.line-press {
+  opacity: 0.55;
+}
+
+.line-arrow {
+  font-size: 32rpx;
+  color: var(--ink-soft);
+}
+
+.ver {
+  margin-top: 24rpx;
+  text-align: center;
+  font-size: 22rpx;
+  color: var(--ink-soft);
+  letter-spacing: 0.12em;
+}

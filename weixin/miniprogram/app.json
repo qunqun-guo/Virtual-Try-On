@@ -1,0 +1,48 @@
+{
+  "pages": [
+    "pages/tryon/index",
+    "pages/result/index",
+    "pages/closet/index",
+    "pages/profile/index"
+  ],
+  "window": {
+    "backgroundTextStyle": "dark",
+    "navigationBarBackgroundColor": "#FFFEF5",
+    "navigationBarTitleText": "试衣间",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#FFFEF5"
+  },
+  "tabBar": {
+    "color": "#A98D16",
+    "selectedColor": "#2C2C2C",
+    "backgroundColor": "#FFFEF5",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/tryon/index",
+        "text": "试穿",
+        "iconPath": "assets/tabbar/tryon.png",
+        "selectedIconPath": "assets/tabbar/tryon_on.png"
+      },
+      {
+        "pagePath": "pages/closet/index",
+        "text": "衣橱",
+        "iconPath": "assets/tabbar/closet.png",
+        "selectedIconPath": "assets/tabbar/closet_on.png"
+      },
+      {
+        "pagePath": "pages/profile/index",
+        "text": "我的",
+        "iconPath": "assets/tabbar/me.png",
+        "selectedIconPath": "assets/tabbar/me_on.png"
+      }
+    ]
+  },
+  "permission": {
+    "scope.writePhotosAlbum": {
+      "desc": "用于把试穿结果保存到你的相册"
+    }
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json"
+}

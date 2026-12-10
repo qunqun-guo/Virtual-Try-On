@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>手绘涂鸦风 · 样式预览</title>
+<style>
+  :root{
+    --ink:#2c2c2c; --cream:#fffef5; --red:#ff6b6b; --teal:#4ecdc4;
+    --yellow:#ffd93d; --olive:#a98d16; --ink-soft:rgba(44,44,44,.66); --paper:rgba(44,44,44,.055);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    min-height:100vh; display:flex; align-items:flex-start; justify-content:center;
+    gap:48px; padding:40px 24px; flex-wrap:wrap;
+    background:#e9e4d2; font-family:"Baloo 2","Nunito",-apple-system,"PingFang SC",sans-serif;
+    color:var(--ink);
+  }
+  /* ---------- 手机外框 ---------- */
+  .phone{
+    width:375px;height:752px;border:2px solid var(--ink);border-radius:6px;
+    background-color:var(--cream);
+    background-image:radial-gradient(var(--paper) .5px, transparent .5px);
+    background-size:14px 14px;
+    overflow:hidden;position:relative;box-shadow:12px 12px 0 rgba(44,44,44,.9);
+  }
+  .nav{height:44px;display:flex;align-items:center;justify-content:center;
+    font-size:16px;font-weight:600;border-bottom:1px solid rgba(44,44,44,.12)}
+  .scroll{height:calc(100% - 44px - 56px);overflow-y:auto;padding:16px 16px 90px}
+  .tabbar{position:absolute;left:0;right:0;bottom:0;height:56px;display:flex;
+    background:var(--cream);border-top:2px solid var(--ink)}
+  .tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    font-size:11px;color:var(--olive);letter-spacing:.06em}
+  .tab.on{color:var(--ink);font-weight:600}
+  .tab .dot{width:22px;height:22px;border:2px solid currentColor;border-radius:60% 40% 50% 50%;opacity:.9}
+
+  /* ---------- 版式 ---------- */
+  .display{font-size:44px;line-height:1.1;letter-spacing:.02em;font-weight:800;display:block}
+  .hl{background:linear-gradient(transparent 58%,var(--yellow) 58%,var(--yellow) 92%,transparent 92%);padding:0 3px}
+  .squiggle{display:block;width:110px;height:4px;background:var(--ink);
+    border-radius:60% 40% 50% 50%;transform:rotate(-.8deg);margin:10px 0 0 3px}
+  .hero-sub{display:block;margin-top:12px;font-size:16px;line-height:1.6;color:rgba(44,44,44,.72)}
+  .section-title{display:inline-block;margin:24px 0 12px;padding:0 4px;
+    font-size:14px;font-weight:600;letter-spacing:.12em}
+
+  /* ---------- 卡片 ---------- */
+  .card{background:var(--cream);border:2px solid var(--ink);border-radius:2px;
+    box-shadow:4px 4px 0 var(--ink);padding:16px}
+  .tilt-l{transform:rotate(-.8deg)}
+  .tilt-r{transform:rotate(.7deg)}
+
+  /* ---------- 双图卡 ---------- */
+  .picker-row{display:flex;gap:12px}
+  .picker{flex:1;height:200px;padding:0;overflow:hidden;position:relative}
+  .ph{height:100%;margin:6px;border:2px dashed rgba(44,44,44,.35);
+    display:flex;flex-direction:column;align-items:center;justify-content:center}
+  .ph-blob{width:48px;height:48px;border-radius:60% 40% 50% 50%;background:var(--yellow);
+    border:2px solid var(--ink);position:relative;margin-bottom:12px;transform:rotate(-6deg)}
+  .ph-blob.teal{background:var(--teal);border-radius:45% 55% 40% 60%;transform:rotate(5deg)}
+  .ph-plus{position:absolute;left:50%;top:50%;width:20px;height:4px;margin:-2px 0 0 -10px;
+    background:var(--ink);border-radius:2px}
+  .ph-plus::after{content:"";position:absolute;left:8px;top:-8px;width:4px;height:20px;
+    background:var(--ink);border-radius:2px}
+  .ph-title{font-size:16px;font-weight:600}
+  .ph-sub{margin-top:4px;font-size:12px;color:var(--ink-soft);text-align:center;padding:0 6px}
+
+  /* ---------- 便签提示 ---------- */
+  .tips{display:flex;align-items:flex-start;gap:8px;margin-top:16px;padding:10px 12px;
+    background:rgba(255,217,61,.32);border:2px solid var(--ink);border-radius:2px;
+    font-size:13px;line-height:1.6}
+  .tips-mark{flex:0 0 18px;height:18px;border:1.5px solid var(--ink);
+    border-radius:60% 40% 50% 50%;font-size:12px;font-weight:600;line-height:15px;text-align:center}
+
+  /* ---------- chips ---------- */
+  .chips{display:flex;flex-wrap:wrap;margin-right:-8px;padding:2px 0 4px}
+  .chip{flex:0 0 auto;height:36px;padding:0 14px;margin:0 8px 8px 0;display:flex;align-items:center;
+    border:2px solid var(--ink);border-radius:2px;background:var(--cream);
+    box-shadow:3px 3px 0 var(--ink);font-size:14px;font-weight:600}
+  .chip.on{background:var(--ink);color:var(--cream);box-shadow:3px 3px 0 var(--red)}
+
+  /* ---------- 高级参数 ---------- */
+  .adv{margin-top:24px;padding:0 16px}
+  .adv-head{height:48px;display:flex;align-items:center;justify-content:space-between}
+  .adv-title{font-size:14px;font-weight:600;letter-spacing:.12em}
+  .adv-arrow{font-size:13px;color:var(--ink-soft)}
+  .param{padding:8px 0 4px;border-top:1px dashed rgba(44,44,44,.28);margin-top:6px}
+  .param-row{display:flex;justify-content:space-between;font-size:14px;margin-bottom:8px}
+  .param-val{font-weight:600;background:linear-gradient(transparent 58%,var(--yellow) 58%,var(--yellow) 92%,transparent 92%);padding:0 3px}
+  .track{height:6px;background:#e8e4d4;border-radius:3px;position:relative}
+  .track i{position:absolute;left:0;top:0;height:6px;border-radius:3px;display:block}
+  .track b{position:absolute;top:-5px;width:16px;height:16px;margin-left:-8px;
+    background:var(--cream);border:2px solid var(--ink);border-radius:60% 40% 50% 50%}
+  .param-hint{font-size:12px;color:var(--ink-soft);margin-top:6px;display:block}
+
+  /* ---------- 底部按钮 ---------- */
+  .bottom{position:absolute;left:0;right:0;bottom:56px;padding:12px 16px;
+    background:var(--cream);border-top:2px solid var(--ink)}
+  .btn{height:48px;display:flex;align-items:center;justify-content:center;
+    border:2px solid var(--ink);border-radius:2px;font-size:16px;font-weight:600;letter-spacing:.08em}
+  .btn-primary{background:var(--ink);color:var(--cream);box-shadow:4px 4px 0 var(--red)}
+
+  /* ---------- 说明 ---------- */
+  .note{max-width:320px;font-family:"PingFang SC",sans-serif;font-size:13px;line-height:1.85;color:#4a4642}
+  .note h2{font-size:16px;margin-bottom:10px}
+  .note p{margin-bottom:10px}
+  .swatches{display:flex;gap:8px;margin:12px 0 18px}
+  .sw{width:38px;height:38px;border:2px solid var(--ink);border-radius:2px}
+  .note code{background:rgba(44,44,44,.06);padding:1px 5px;border-radius:2px;font-size:12px}
+</style>
+</head>
+<body>
+
+<div class="phone">
+  <div class="nav">试穿</div>
+
+  <div class="scroll">
+    <div style="padding:12px 0 24px">
+      <span class="display">今天<span class="hl">穿什么</span></span>
+      <span class="squiggle"></span>
+      <span class="hero-sub">一张全身照，一件衣服，几秒看到上身效果</span>
+    </div>
+
+    <div class="picker-row">
+      <div class="picker card tilt-l">
+        <div class="ph">
+          <div class="ph-blob"><div class="ph-plus"></div></div>
+          <div class="ph-title">人物照片</div>
+          <div class="ph-sub">正面 · 单人 · 全身入镜</div>
+        </div>
+      </div>
+      <div class="picker card tilt-r">
+        <div class="ph">
+          <div class="ph-blob teal"><div class="ph-plus"></div></div>
+          <div class="ph-title">服装照片</div>
+          <div class="ph-sub">平铺或白底最佳</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tips">
+      <div class="tips-mark">!</div>
+      <div>站在纯色墙前，光线均匀，避免宽松外套遮住身体轮廓</div>
+    </div>
+
+    <div class="section-title">服装类型</div>
+    <div class="chips">
+      <div class="chip on">T恤</div>
+      <div class="chip">衬衫</div>
+      <div class="chip">短外套/夹克</div>
+      <div class="chip">风衣/长外套</div>
+      <div class="chip">连衣裙</div>
+      <div class="chip">半身裙</div>
+      <div class="chip">裤子</div>
+    </div>
+
+    <div class="adv card">
+      <div class="adv-head">
+        <span class="adv-title">高级参数</span>
+        <span class="adv-arrow">展开 +</span>
+      </div>
+      <div class="param">
+        <div class="param-row"><span>推理步数</span><span class="param-val">30</span></div>
+        <div class="track"><i style="width:50%;background:var(--red)"></i><b style="left:50%"></b></div>
+        <span class="param-hint">步数越高细节越多，耗时也越长</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="bottom">
+    <div class="btn btn-primary">开始试穿</div>
+  </div>
+
+  <div class="tabbar">
+    <div class="tab on"><span class="dot"></span>试穿</div>
+    <div class="tab"><span class="dot"></span>衣橱</div>
+    <div class="tab"><span class="dot"></span>我的</div>
+  </div>
+</div>
+
+<div class="note">
+  <h2>手绘涂鸦风 · 设计说明</h2>
+  <p>这是用小程序同一套 WXSS 换算出来的静态预览（<code>1rpx = 0.5px</code>），用于确认风格，不是运行中的小程序。</p>
+  <div class="swatches">
+    <div class="sw" style="background:#2c2c2c"></div>
+    <div class="sw" style="background:#fffef5"></div>
+    <div class="sw" style="background:#ff6b6b"></div>
+    <div class="sw" style="background:#4ecdc4"></div>
+    <div class="sw" style="background:#ffd93d"></div>
+    <div class="sw" style="background:#a98d16"></div>
+  </div>
+  <p><b>四条规则</b></p>
+  <p>① 奶油纸面 + 极淡点阵，2px 墨线描边，硬投影（无模糊），卡片 2px 圆角。</p>
+  <p>② 卡片交替微旋转 ±0.8°，像随手贴上去的纸片。</p>
+  <p>③ 黄色马克笔只压字的下半截，不铺满——这是"手写划重点"的关键。</p>
+  <p>④ 选中态用墨块反转（黑底米字）+ 红色投影，比单纯变色更有涂鸦海报感。</p>
+  <p style="color:#8a8266;margin-top:14px">字体：<code>Baloo 2 / Nunito</code> 只覆盖拉丁字符，中文回退 PingFang；小程序无法直接加载 Google Fonts，故按字体栈降级处理。</p>
+</div>
+
+</body>
+</html>
